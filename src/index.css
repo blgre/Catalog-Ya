@@ -256,6 +256,31 @@ button {
   gap: 20px;
 }
 
+.home-intro {
+  padding: 6px 2px 2px;
+}
+
+.home-intro-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.home-intro-title span {
+  background: linear-gradient(135deg, #818cf8, #c084fc);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.home-intro-sub {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
 .home-search-bar {
   display: flex;
   align-items: center;

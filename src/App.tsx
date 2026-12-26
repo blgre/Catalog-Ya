@@ -258,7 +258,7 @@ export default function App() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `person-database-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `catalog-ya-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
     flashStatus('Exported JSON backup')
@@ -292,8 +292,8 @@ export default function App() {
             <Network size={19} />
           </div>
           <div>
-            <div className="brand-title">Person Database</div>
-            <div className="brand-sub">Names, faces, knowledge & connections</div>
+            <div className="brand-title">Catalog-Ya</div>
+            <div className="brand-sub">Names, faces & connections</div>
           </div>
         </div>
 
@@ -375,6 +375,18 @@ export default function App() {
         {view === 'directory' ? (
           <div className="directory-container">
             <div className="home-shell">
+              {/* Short Intro */}
+              {!isSearchingOrFiltering && (
+                <div className="home-intro">
+                  <h1 className="home-intro-title">
+                    Welcome to <span>Catalog-Ya</span>
+                  </h1>
+                  <p className="home-intro-sub">
+                    Remember names, faces, what people know, and who’s connected to whom — all in one calm place.
+                  </p>
+                </div>
+              )}
+
               {/* 1. Clean Search Bar + Toggleable Filter Card Button */}
               <div className="home-search-bar">
                 <div className="search-box">
@@ -655,7 +667,7 @@ export default function App() {
                       <Users size={36} style={{ opacity: 0.4 }} />
                       <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
                         {db.people.length === 0
-                          ? 'Your Person Database is empty'
+                          ? 'Your Catalog-Ya is empty'
                           : 'No matching people found'}
                       </div>
                       <div style={{ fontSize: 13, maxWidth: 360 }}>
