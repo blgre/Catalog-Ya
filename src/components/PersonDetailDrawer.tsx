@@ -10,6 +10,7 @@ import {
   Network,
   Phone,
   Plus,
+  Search,
   Sparkles,
   Star,
   Trash2,
@@ -60,6 +61,10 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
 }) => {
   const [showLinkForm, setShowLinkForm] = useState(false)
   const [targetId, setTargetId] = useState('')
+  const [personSearch, setPersonSearch] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [highlightedIdx, setHighlightedIdx] = useState(0)
+  const [connectionFilter, setConnectionFilter] = useState('')
   const [closeness, setCloseness] = useState<ClosenessLevel>('familiar')
   const [direction, setDirection] = useState<RelationshipDirection>('mutual')
   const [label, setLabel] = useState('Coworker')
@@ -79,25 +84,65 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
     [allPeople, person.id, connectedIds]
   )
 
-  const sortedConnections = useMemo(
-    () =>
-      [...connections].sort(
+  const filteredCandidates = useMemo(() => {
+    const q = personSearch.trim().toLowerCase()
+    if (!q) return availableToLink.slice(0, 30)
+    return availableToLink
+      .filter((p) => {
+        const hay = [
+          p.name,
+          p.nickname,
+          p.role,
+          p.organization,
+          ...p.knowledge,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(q)
+      })
+      .slice(0, 30)
+  }, [availableToLink, personSearch])
+
+  const selectedTarget = useMemo(
+    () => availableToLink.find((p) => p.id === targetId) ?? null,
+    [availableToLink, targetId]
+  )
+
+  const sortedConnections = useMemo(() => {
+    const q = connectionFilter.trim().toLowerCase()
+    return [...connections]
+      .filter(({ otherPerson, relationship }) => {
+        if (!q) return true
+        const hay = [
+          otherPerson.name,
+          otherPerson.nickname,
+          otherPerson.role,
+          otherPerson.organization,
+          relationship.label,
+          relationship.context,
+          CLOSENESS_MAP[relationship.closeness].label,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(q)
+      })
+      .sort(
         (a, b) =>
           CLOSENESS_MAP[b.relationship.closeness].rank -
           CLOSENESS_MAP[a.relationship.closeness].rank
-      ),
-    [connections]
-  )
+      )
+  }, [connections, connectionFilter])
 
   const handleCreateLink = (e: React.FormEvent) => {
     e.preventDefault()
-    const chosenTarget = targetId || availableToLink[0]?.id
-    if (!chosenTarget) return
+    if (!targetId) return
 
     const newRel: Relationship = {
       id: generateId('r'),
       sourceId: person.id,
-      targetId: chosenTarget,
+      targetId,
       closeness,
       direction,
       label: label.trim() || 'Knows',
@@ -107,6 +152,8 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
     onAddRelationship(newRel)
     setShowLinkForm(false)
     setTargetId('')
+    setPersonSearch('')
+    setPickerOpen(false)
     setContext('')
     setCloseness('familiar')
     setDirection('mutual')
@@ -318,13 +365,16 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
           {/* People They Know */}
           <div>
             <div className="section-label">
-              <span>People They Know ({sortedConnections.length})</span>
+              <span>People They Know ({connections.length})</span>
               {!showLinkForm && availableToLink.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => {
-                    setTargetId(availableToLink[0]?.id ?? '')
+                    setTargetId('')
+                    setPersonSearch('')
+                    setPickerOpen(true)
+                    setHighlightedIdx(0)
                     setShowLinkForm(true)
                   }}
                 >
@@ -344,27 +394,144 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
                   <button
                     type="button"
                     className="btn btn-ghost btn-icon"
-                    onClick={() => setShowLinkForm(false)}
+                    onClick={() => {
+                      setShowLinkForm(false)
+                      setPickerOpen(false)
+                    }}
                   >
                     <X size={14} />
                   </button>
                 </div>
 
                 <div className="field">
-                  <label htmlFor="link-target">Person</label>
-                  <select
-                    id="link-target"
-                    className="select"
-                    value={targetId || availableToLink[0]?.id || ''}
-                    onChange={(e) => setTargetId(e.target.value)}
-                  >
-                    {availableToLink.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                        {p.organization ? ` (${p.organization})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <label htmlFor="link-target-search">Person</label>
+                  {selectedTarget ? (
+                    <div className="selected-person-chip">
+                      <Avatar
+                        name={selectedTarget.name}
+                        photoUrl={selectedTarget.photoUrl}
+                        color={selectedTarget.avatarColor}
+                        size="sm"
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                          {selectedTarget.name}
+                        </div>
+                        {(selectedTarget.role || selectedTarget.organization) && (
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            {[selectedTarget.role, selectedTarget.organization]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => {
+                          setTargetId('')
+                          setPersonSearch('')
+                          setPickerOpen(true)
+                          setHighlightedIdx(0)
+                        }}
+                      >
+                        Change
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="person-picker">
+                      <div className="person-picker-input-wrap">
+                        <Search size={14} className="person-picker-icon" />
+                        <input
+                          id="link-target-search"
+                          className="input person-picker-input"
+                          placeholder={`Search ${availableToLink.length} people by name, company, or skill...`}
+                          value={personSearch}
+                          autoFocus
+                          onFocus={() => setPickerOpen(true)}
+                          onChange={(e) => {
+                            setPersonSearch(e.target.value)
+                            setPickerOpen(true)
+                            setHighlightedIdx(0)
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') {
+                              e.preventDefault()
+                              setHighlightedIdx((i) =>
+                                Math.min(filteredCandidates.length - 1, i + 1)
+                              )
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              setHighlightedIdx((i) => Math.max(0, i - 1))
+                            } else if (e.key === 'Enter' && filteredCandidates[highlightedIdx]) {
+                              e.preventDefault()
+                              setTargetId(filteredCandidates[highlightedIdx].id)
+                              setPickerOpen(false)
+                            } else if (e.key === 'Escape') {
+                              setPickerOpen(false)
+                            }
+                          }}
+                        />
+                        {personSearch && (
+                          <button
+                            type="button"
+                            className="search-clear"
+                            onClick={() => {
+                              setPersonSearch('')
+                              setHighlightedIdx(0)
+                            }}
+                            aria-label="Clear search"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+
+                      {pickerOpen && (
+                        <div className="person-picker-results" role="listbox">
+                          {filteredCandidates.length === 0 ? (
+                            <div className="person-picker-empty">
+                              No unlinked people match “{personSearch}”
+                            </div>
+                          ) : (
+                            filteredCandidates.map((candidate, idx) => (
+                              <button
+                                key={candidate.id}
+                                type="button"
+                                role="option"
+                                aria-selected={idx === highlightedIdx}
+                                className={`person-picker-option ${
+                                  idx === highlightedIdx ? 'highlighted' : ''
+                                }`}
+                                onMouseEnter={() => setHighlightedIdx(idx)}
+                                onClick={() => {
+                                  setTargetId(candidate.id)
+                                  setPickerOpen(false)
+                                }}
+                              >
+                                <Avatar
+                                  name={candidate.name}
+                                  photoUrl={candidate.photoUrl}
+                                  color={candidate.avatarColor}
+                                  size="sm"
+                                />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className="person-picker-name">
+                                    {candidate.name}
+                                  </div>
+                                  <div className="person-picker-sub">
+                                    {[candidate.role, candidate.organization]
+                                      .filter(Boolean)
+                                      .join(' · ') || 'No role added'}
+                                  </div>
+                                </div>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="field">
@@ -452,11 +619,38 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn btn-sm btn-primary">
+                  <button
+                    type="submit"
+                    className="btn btn-sm btn-primary"
+                    disabled={!targetId}
+                    style={!targetId ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                  >
                     Save Link
                   </button>
                 </div>
               </form>
+            )}
+
+            {connections.length > 4 && (
+              <div className="person-picker-input-wrap" style={{ marginBottom: 10 }}>
+                <Search size={14} className="person-picker-icon" />
+                <input
+                  className="input person-picker-input"
+                  placeholder={`Filter ${connections.length} connections by name, label, or closeness...`}
+                  value={connectionFilter}
+                  onChange={(e) => setConnectionFilter(e.target.value)}
+                />
+                {connectionFilter && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    onClick={() => setConnectionFilter('')}
+                    aria-label="Clear connection filter"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
             )}
 
             {sortedConnections.length === 0 ? (
@@ -471,7 +665,9 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
                   color: 'var(--text-muted)',
                 }}
               >
-                No people linked yet. Link someone to track whether they’re cognizant of or close with each other.
+                {connections.length === 0
+                  ? 'No people linked yet. Link someone to track whether they’re cognizant of or close with each other.'
+                  : `No connections match “${connectionFilter}”.`}
               </div>
             ) : (
               <div className="connection-list">

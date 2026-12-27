@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowRight,
   Building2,
   ChevronDown,
   ChevronUp,
   Download,
   Folder,
+  Home,
   Network,
   Plus,
   Search,
@@ -24,21 +26,22 @@ import {
   getAllKnowledgeTags,
   getAllOrganizations,
   getConnectionsForPerson,
+  getInitials,
   loadDatabase,
-  parseImportedDatabase,
   saveDatabase,
 } from './lib/storage'
 import { PersonCard } from './components/PersonCard'
 import { PersonModal } from './components/PersonModal'
 import { PersonDetailDrawer } from './components/PersonDetailDrawer'
 import { RelationshipGraph } from './components/RelationshipGraph'
+import { ImportHubModal } from './components/ImportHubModal'
 
-type ActiveView = 'directory' | 'graph'
+type ActiveView = 'home' | 'directory' | 'graph'
 type HomeFocus = 'favorites' | 'all' | `group:${string}`
 
 export default function App() {
   const [db, setDb] = useState<DatabaseState>(() => loadDatabase())
-  const [view, setView] = useState<ActiveView>('directory')
+  const [view, setView] = useState<ActiveView>('home')
   const [searchQuery, setSearchQuery] = useState('')
   const [homeFocus, setHomeFocus] = useState<HomeFocus>('favorites')
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -48,9 +51,10 @@ export default function App() {
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null)
   const [focusedGraphPersonId, setFocusedGraphPersonId] = useState<string | null>(null)
   const [modalPerson, setModalPerson] = useState<Person | null | undefined>(undefined)
+  const [importHubOpen, setImportHubOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
-  const importInputRef = useRef<HTMLInputElement>(null)
+  const directorySearchRef = useRef<HTMLInputElement>(null)
 
   // Persist every change locally
   useEffect(() => {
@@ -83,6 +87,34 @@ export default function App() {
     setActiveTag(null)
     setActiveGroupFilter(null)
     setActiveOrgFilter(null)
+  }
+
+  const goHome = () => {
+    setView('home')
+    setSearchQuery('')
+    clearAllFilters()
+    setFiltersOpen(false)
+  }
+
+  const openFocusInDirectory = (focus: HomeFocus) => {
+    setHomeFocus(focus)
+    setSearchQuery('')
+    clearAllFilters()
+    setFiltersOpen(false)
+    setView('directory')
+  }
+
+  const handleIntroSearchChange = (value: string) => {
+    setSearchQuery(value)
+  }
+
+  const handleApplyFilterFromAnyView = (
+    type: 'group' | 'tag' | 'org',
+    value: string | null
+  ) => {
+    if (type === 'group') setActiveGroupFilter(value)
+    if (type === 'tag') setActiveTag(value)
+    if (type === 'org') setActiveOrgFilter(value)
   }
 
   const displayedPeople = useMemo(() => {
@@ -132,7 +164,6 @@ export default function App() {
           return haystack.includes(q)
         }
 
-        // Default calm Home view: show only Favorites or the chosen Group
         if (homeFocus === 'favorites') {
           return Boolean(person.favorite)
         }
@@ -264,40 +295,172 @@ export default function App() {
     flashStatus('Exported JSON backup')
   }
 
-  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      try {
-        const imported = parseImportedDatabase(String(reader.result))
-        setDb(imported)
-        setSelectedPersonId(null)
-        setFocusedGraphPersonId(null)
-        flashStatus(`Imported ${imported.people.length} people`)
-      } catch (err) {
-        flashStatus(err instanceof Error ? err.message : 'Import failed')
-      }
-    }
-    reader.readAsText(file)
-    e.target.value = ''
+  const handleBatchImport = (
+    newPeople: Person[],
+    newRelationships: Relationship[],
+    summaryText: string
+  ) => {
+    setDb((prev) => ({
+      ...prev,
+      isSampleData: false,
+      people: [...prev.people, ...newPeople],
+      relationships: [...prev.relationships, ...newRelationships],
+    }))
+    setImportHubOpen(false)
+    flashStatus(summaryText)
   }
+
+  const handleRestoreBackup = (imported: DatabaseState) => {
+    setDb(imported)
+    setSelectedPersonId(null)
+    setFocusedGraphPersonId(null)
+    setImportHubOpen(false)
+    flashStatus(`Restored ${imported.people.length} people from backup`)
+  }
+
+  const renderFilterCard = () => (
+    <section className="filter-card" aria-label="Categorized filters">
+      <div className="filter-card-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <SlidersHorizontal size={15} style={{ color: 'var(--accent-hover)' }} />
+          <strong style={{ fontSize: 13.5 }}>Filter Directory</strong>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            By group, expertise, or organization
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={clearAllFilters}
+            >
+              Clear all
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost btn-icon"
+            onClick={() => setFiltersOpen(false)}
+            aria-label="Close filters"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className="filter-card-sections">
+        {allGroups.length > 0 && (
+          <div className="filter-category-block">
+            <div className="filter-category-title">
+              <Folder size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
+              Groups
+            </div>
+            <div className="filter-chip-group">
+              {allGroups.map(({ group, count }) => {
+                const active =
+                  activeGroupFilter?.toLowerCase() === group.toLowerCase()
+                return (
+                  <button
+                    key={group}
+                    type="button"
+                    className={`tag-chip ${active ? 'active' : ''}`}
+                    onClick={() =>
+                      handleApplyFilterFromAnyView('group', active ? null : group)
+                    }
+                  >
+                    {group}
+                    <span className="tag-count">{count}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {categorizedTags.map(({ category, items }) => (
+          <div key={category} className="filter-category-block">
+            <div className="filter-category-title">
+              <Sparkles size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
+              {category}
+            </div>
+            <div className="filter-chip-group">
+              {items.map(({ tag, count }) => {
+                const active = activeTag?.toLowerCase() === tag.toLowerCase()
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={`tag-chip ${active ? 'active' : ''}`}
+                    onClick={() =>
+                      handleApplyFilterFromAnyView('tag', active ? null : tag)
+                    }
+                  >
+                    {tag}
+                    <span className="tag-count">{count}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+
+        {allOrganizations.length > 0 && (
+          <div className="filter-category-block">
+            <div className="filter-category-title">
+              <Building2 size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
+              Organizations
+            </div>
+            <div className="filter-chip-group">
+              {allOrganizations.map(({ org, count }) => {
+                const active = activeOrgFilter?.toLowerCase() === org.toLowerCase()
+                return (
+                  <button
+                    key={org}
+                    type="button"
+                    className={`tag-chip ${active ? 'active' : ''}`}
+                    onClick={() =>
+                      handleApplyFilterFromAnyView('org', active ? null : org)
+                    }
+                  >
+                    {org}
+                    <span className="tag-count">{count}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
 
   return (
     <div className="app-shell">
       {/* Top Bar */}
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Network size={19} />
-          </div>
+        <button
+          type="button"
+          className="brand-btn"
+          onClick={goHome}
+          title="Back to Catalog-Ya Home"
+        >
+          <img src="/logo.png" alt="Catalog-Ya logo" className="brand-logo-img" />
           <div>
             <div className="brand-title">Catalog-Ya</div>
             <div className="brand-sub">Names, faces & connections</div>
           </div>
-        </div>
+        </button>
 
         <nav className="view-tabs" aria-label="View mode">
+          <button
+            type="button"
+            className={`view-tab ${view === 'home' ? 'active' : ''}`}
+            onClick={goHome}
+          >
+            <Home size={15} />
+            Home
+          </button>
           <button
             type="button"
             className={`view-tab ${view === 'directory' ? 'active' : ''}`}
@@ -312,7 +475,7 @@ export default function App() {
             onClick={() => setView('graph')}
           >
             <Network size={15} />
-            Relationship Graph ({db.relationships.length})
+            Graph ({db.relationships.length})
           </button>
         </nav>
 
@@ -329,19 +492,12 @@ export default function App() {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => importInputRef.current?.click()}
-            title="Import JSON backup"
+            onClick={() => setImportHubOpen(true)}
+            title="Import from LinkedIn, Facebook, or JSON backup"
           >
             <Upload size={14} />
             Import
           </button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept="application/json"
-            style={{ display: 'none' }}
-            onChange={handleImport}
-          />
           <button
             type="button"
             className="btn btn-primary"
@@ -353,8 +509,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Sample Data Banner */}
-      {db.isSampleData && (
+      {/* Sample Data Banner (hidden on calm home screen unless cleared via footer) */}
+      {db.isSampleData && view !== 'home' && (
         <div className="sample-banner">
           <span>
             Showing sample profiles & connections so you can explore right away. Everything saves locally in your browser.
@@ -372,26 +528,290 @@ export default function App() {
 
       {/* Main Content */}
       <main className="main-content">
-        {view === 'directory' ? (
+        {view === 'home' ? (
+          <div className="intro-dashboard">
+            <div className="intro-center">
+              {/* Centered Google-style Logo Lockup */}
+              <div className="intro-logo-lockup">
+                <img
+                  src="/logo.png"
+                  alt="Catalog-Ya logo"
+                  className="intro-logo-img"
+                />
+                <h1 className="intro-wordmark">Catalog-Ya</h1>
+                <p className="intro-tagline">
+                  Remember names, faces, what people know, and who they’re connected to.
+                </p>
+              </div>
+
+              {/* Centered Pill Search Bar + Filters Toggle + Live Suggestion Cards */}
+              <div className="intro-search-wrap">
+                <div className="intro-search-pill">
+                  <Search size={19} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                  <input
+                    placeholder="Search a name, skill, company, or note..."
+                    value={searchQuery}
+                    onChange={(e) => handleIntroSearchChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && isSearchingOrFiltering) {
+                        e.preventDefault()
+                        setView('directory')
+                      } else if (e.key === 'Escape') {
+                        setSearchQuery('')
+                        clearAllFilters()
+                      }
+                    }}
+                    autoFocus
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      style={{ padding: 6 }}
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn btn-sm intro-pill-btn ${
+                      filtersOpen || activeFilterCount > 0 ? 'active' : ''
+                    }`}
+                    onClick={() => setFiltersOpen((open) => !open)}
+                    aria-expanded={filtersOpen}
+                  >
+                    <SlidersHorizontal size={14} />
+                    Filters
+                    {activeFilterCount > 0 && (
+                      <span className="filter-count-badge">{activeFilterCount}</span>
+                    )}
+                    {filtersOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                </div>
+
+                {filtersOpen && renderFilterCard()}
+
+                {/* Live Search Suggestion Cards right on Home */}
+                {isSearchingOrFiltering && (
+                  <div className="home-suggestions-panel">
+                    <div className="home-suggestions-header">
+                      <span>
+                        {displayedPeople.length === 0
+                          ? 'No matching people'
+                          : `${displayedPeople.length} ${
+                              displayedPeople.length === 1 ? 'match' : 'matches'
+                            }`}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {displayedPeople.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => setView('directory')}
+                          >
+                            View all in People
+                            <ArrowRight size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            setSearchQuery('')
+                            clearAllFilters()
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    {displayedPeople.length === 0 ? (
+                      <div className="home-suggestions-empty">
+                        No one matches your search yet. Try another name, skill, or company — or{' '}
+                        <button
+                          type="button"
+                          className="inline-link-btn"
+                          onClick={() => setModalPerson(null)}
+                        >
+                          add a new person
+                        </button>
+                        .
+                      </div>
+                    ) : (
+                      <div className="home-suggestions-list">
+                        {displayedPeople.slice(0, 5).map((person) => {
+                          const connCount = getConnectionsForPerson(
+                            person.id,
+                            db.people,
+                            db.relationships
+                          ).length
+                          const subtitle = [person.role, person.organization]
+                            .filter(Boolean)
+                            .join(' · ')
+                          return (
+                            <button
+                              key={person.id}
+                              type="button"
+                              className="suggestion-card"
+                              onClick={() => setSelectedPersonId(person.id)}
+                            >
+                              <div
+                                className="suggestion-portrait"
+                                style={{
+                                  background: person.photoUrl
+                                    ? '#1e293b'
+                                    : `linear-gradient(145deg, ${person.avatarColor}, ${person.avatarColor}bb)`,
+                                }}
+                              >
+                                {person.photoUrl ? (
+                                  <img src={person.photoUrl} alt={person.name} />
+                                ) : (
+                                  <span>{getInitials(person.name)}</span>
+                                )}
+                              </div>
+                              <div className="suggestion-body">
+                                <div className="suggestion-top">
+                                  <span className="suggestion-name">{person.name}</span>
+                                  {person.favorite && (
+                                    <Star
+                                      size={13}
+                                      fill="#f59e0b"
+                                      style={{ color: '#f59e0b', flexShrink: 0 }}
+                                    />
+                                  )}
+                                  <span className="suggestion-conn-count">
+                                    {connCount} {connCount === 1 ? 'link' : 'links'}
+                                  </span>
+                                </div>
+                                {subtitle && (
+                                  <div className="suggestion-sub">{subtitle}</div>
+                                )}
+                                {person.knowledge.length > 0 && (
+                                  <div className="suggestion-tags">
+                                    {person.knowledge.slice(0, 3).map((tag) => (
+                                      <span key={tag} className="knowledge-pill">
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Google-style Shortcut Tiles: Favorites, Groups, All People, Graph */}
+              <div className="intro-shortcuts-section">
+                <div className="intro-shortcuts-grid">
+                  <button
+                    type="button"
+                    className="shortcut-tile favorite"
+                    onClick={() => openFocusInDirectory('favorites')}
+                  >
+                    <div className="shortcut-tile-icon">
+                      <Star size={19} fill="currentColor" />
+                    </div>
+                    <span className="shortcut-tile-label">Favorites</span>
+                    <span className="shortcut-tile-count">{favoritesCount} people</span>
+                  </button>
+
+                  {allGroups.slice(0, 4).map(({ group, count }) => (
+                    <button
+                      key={group}
+                      type="button"
+                      className="shortcut-tile"
+                      onClick={() => openFocusInDirectory(`group:${group}`)}
+                    >
+                      <div className="shortcut-tile-icon">
+                        <Folder size={19} />
+                      </div>
+                      <span className="shortcut-tile-label">{group}</span>
+                      <span className="shortcut-tile-count">
+                        {count} {count === 1 ? 'person' : 'people'}
+                      </span>
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    className="shortcut-tile"
+                    onClick={() => openFocusInDirectory('all')}
+                  >
+                    <div className="shortcut-tile-icon">
+                      <Users size={19} />
+                    </div>
+                    <span className="shortcut-tile-label">All People</span>
+                    <span className="shortcut-tile-count">{db.people.length} total</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="shortcut-tile graph"
+                    onClick={() => setView('graph')}
+                  >
+                    <div className="shortcut-tile-icon">
+                      <Network size={19} />
+                    </div>
+                    <span className="shortcut-tile-label">Graph</span>
+                    <span className="shortcut-tile-count">
+                      {db.relationships.length} links
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="shortcut-tile add"
+                    onClick={() => setModalPerson(null)}
+                  >
+                    <div className="shortcut-tile-icon">
+                      <Plus size={20} />
+                    </div>
+                    <span className="shortcut-tile-label">Add Person</span>
+                    <span className="shortcut-tile-count">New profile</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quiet Footer */}
+              <div className="intro-footer-stats">
+                <span>
+                  {db.people.length} {db.people.length === 1 ? 'person' : 'people'} ·{' '}
+                  {db.relationships.length}{' '}
+                  {db.relationships.length === 1 ? 'connection' : 'connections'} saved locally
+                </span>
+                {db.isSampleData && (
+                  <>
+                    <span style={{ opacity: 0.4 }}>·</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ padding: '2px 8px', fontSize: 12 }}
+                      onClick={handleClearSampleData}
+                    >
+                      Clear sample data
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : view === 'directory' ? (
           <div className="directory-container">
             <div className="home-shell">
-              {/* Short Intro */}
-              {!isSearchingOrFiltering && (
-                <div className="home-intro">
-                  <h1 className="home-intro-title">
-                    Welcome to <span>Catalog-Ya</span>
-                  </h1>
-                  <p className="home-intro-sub">
-                    Remember names, faces, what people know, and who’s connected to whom — all in one calm place.
-                  </p>
-                </div>
-              )}
-
               {/* 1. Clean Search Bar + Toggleable Filter Card Button */}
               <div className="home-search-bar">
                 <div className="search-box">
                   <Search size={17} />
                   <input
+                    ref={directorySearchRef}
                     className="search-input"
                     placeholder="Search anyone by name, what they know, company, or notes..."
                     value={searchQuery}
@@ -427,125 +847,7 @@ export default function App() {
               </div>
 
               {/* 2. Collapsible Categorized Filter Card */}
-              {filtersOpen && (
-                <section className="filter-card" aria-label="Categorized filters">
-                  <div className="filter-card-header">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <SlidersHorizontal size={15} style={{ color: 'var(--accent-hover)' }} />
-                      <strong style={{ fontSize: 13.5 }}>Filter Directory</strong>
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        Narrow down by group, expertise, or organization
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {activeFilterCount > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          onClick={clearAllFilters}
-                        >
-                          Clear all
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost btn-icon"
-                        onClick={() => setFiltersOpen(false)}
-                        aria-label="Close filters"
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="filter-card-sections">
-                    {/* Groups Category */}
-                    {allGroups.length > 0 && (
-                      <div className="filter-category-block">
-                        <div className="filter-category-title">
-                          <Folder size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
-                          Groups
-                        </div>
-                        <div className="filter-chip-group">
-                          {allGroups.map(({ group, count }) => {
-                            const active =
-                              activeGroupFilter?.toLowerCase() === group.toLowerCase()
-                            return (
-                              <button
-                                key={group}
-                                type="button"
-                                className={`tag-chip ${active ? 'active' : ''}`}
-                                onClick={() =>
-                                  setActiveGroupFilter(active ? null : group)
-                                }
-                              >
-                                {group}
-                                <span className="tag-count">{count}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Categorized Knowledge */}
-                    {categorizedTags.map(({ category, items }) => (
-                      <div key={category} className="filter-category-block">
-                        <div className="filter-category-title">
-                          <Sparkles size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
-                          {category}
-                        </div>
-                        <div className="filter-chip-group">
-                          {items.map(({ tag, count }) => {
-                            const active =
-                              activeTag?.toLowerCase() === tag.toLowerCase()
-                            return (
-                              <button
-                                key={tag}
-                                type="button"
-                                className={`tag-chip ${active ? 'active' : ''}`}
-                                onClick={() => setActiveTag(active ? null : tag)}
-                              >
-                                {tag}
-                                <span className="tag-count">{count}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    ))}
-
-                    {/* Organizations Category */}
-                    {allOrganizations.length > 0 && (
-                      <div className="filter-category-block">
-                        <div className="filter-category-title">
-                          <Building2 size={11} style={{ verticalAlign: '-1px', marginRight: 5 }} />
-                          Organizations
-                        </div>
-                        <div className="filter-chip-group">
-                          {allOrganizations.map(({ org, count }) => {
-                            const active =
-                              activeOrgFilter?.toLowerCase() === org.toLowerCase()
-                            return (
-                              <button
-                                key={org}
-                                type="button"
-                                className={`tag-chip ${active ? 'active' : ''}`}
-                                onClick={() =>
-                                  setActiveOrgFilter(active ? null : org)
-                                }
-                              >
-                                {org}
-                                <span className="tag-count">{count}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </section>
-              )}
+              {filtersOpen && renderFilterCard()}
 
               {/* 3. Favorites / Specific Group Selector (or Active Search/Filter Summary) */}
               {isSearchingOrFiltering ? (
@@ -594,7 +896,12 @@ export default function App() {
                       clearAllFilters()
                     }}
                   >
-                    Back to {homeFocus === 'favorites' ? 'Favorites' : homeFocus === 'all' ? 'All People' : homeFocus.slice(6)}
+                    Back to{' '}
+                    {homeFocus === 'favorites'
+                      ? 'Favorites'
+                      : homeFocus === 'all'
+                        ? 'All People'
+                        : homeFocus.slice(6)}
                   </button>
                 </div>
               ) : (
@@ -642,13 +949,21 @@ export default function App() {
                 </div>
               )}
 
-              {/* 4. People Grid */}
+              {/* 4. People Feed (1 per row) */}
               {displayedPeople.length === 0 ? (
                 <div className="empty-state">
-                  {homeFocus === 'favorites' && !isSearchingOrFiltering && db.people.length > 0 ? (
+                  {homeFocus === 'favorites' &&
+                  !isSearchingOrFiltering &&
+                  db.people.length > 0 ? (
                     <>
                       <Star size={34} style={{ opacity: 0.4, color: '#f59e0b' }} />
-                      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      <div
+                        style={{
+                          fontSize: 15,
+                          fontWeight: 600,
+                          color: 'var(--text-primary)',
+                        }}
+                      >
                         No favorites pinned yet
                       </div>
                       <div style={{ fontSize: 13, maxWidth: 360 }}>
@@ -665,7 +980,13 @@ export default function App() {
                   ) : (
                     <>
                       <Users size={36} style={{ opacity: 0.4 }} />
-                      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      <div
+                        style={{
+                          fontSize: 15,
+                          fontWeight: 600,
+                          color: 'var(--text-primary)',
+                        }}
+                      >
                         {db.people.length === 0
                           ? 'Your Catalog-Ya is empty'
                           : 'No matching people found'}
@@ -745,6 +1066,7 @@ export default function App() {
           onFilterByTag={(tag) => {
             setActiveTag(tag)
             setSelectedPersonId(null)
+            setView('directory')
           }}
         />
       )}
@@ -757,6 +1079,16 @@ export default function App() {
           suggestedGroups={allGroups.map((g) => g.group)}
           onSave={handleSavePerson}
           onClose={() => setModalPerson(undefined)}
+        />
+      )}
+
+      {/* Multi-Source Import Hub Modal */}
+      {importHubOpen && (
+        <ImportHubModal
+          existingPeople={db.people}
+          onImportPeople={handleBatchImport}
+          onRestoreBackup={handleRestoreBackup}
+          onClose={() => setImportHubOpen(false)}
         />
       )}
 
