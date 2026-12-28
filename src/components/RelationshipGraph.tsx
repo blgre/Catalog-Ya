@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { CheckSquare, FolderPlus, Maximize2, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
 import {
   CLOSENESS_LEVELS,
   CLOSENESS_MAP,
@@ -19,6 +19,7 @@ interface RelationshipGraphProps {
   onSelectPerson: (personId: string) => void
   onClearFocus: () => void
   onSelectTag: (tag: string | null) => void
+  onAddSelectedToGroup: (personIds: string[]) => void
 }
 
 interface NodePos {
@@ -58,6 +59,7 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   onSelectPerson,
   onClearFocus,
   onSelectTag,
+  onAddSelectedToGroup,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -65,6 +67,14 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   const [minCloseness, setMinCloseness] = useState<ClosenessLevel>('cognizant')
   const [hoveredRelId, setHoveredRelId] = useState<string | null>(null)
   const [cursorStyle, setCursorStyle] = useState<'grab' | 'grabbing' | 'pointer'>('grab')
+  const [selectMode, setSelectMode] = useState(false)
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([])
+  const multiSelectedSetRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    multiSelectedSetRef.current = new Set(multiSelectedIds)
+    drawRef.current()
+  }, [multiSelectedIds])
 
   // Refs for zero-re-render 60fps Canvas drawing
   const positionsRef = useRef<Map<string, NodePos>>(new Map())
@@ -301,6 +311,7 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
         person.knowledge.some((k) => k.toLowerCase() === activeTagLower)
       const matchesFocus = !highlightedIds || highlightedIds.has(person.id)
       const isSelected = selectedPersonId === person.id
+      const isMultiSelected = multiSelectedSetRef.current.has(person.id)
       const isFocused = focusedPersonId === person.id
       const isHovered = hoveredNodeIdRef.current === person.id
       const isDimmed = !matchesTag || !matchesFocus
@@ -310,6 +321,7 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
 
       // Highlight halo
       if (
+        isMultiSelected ||
         isSelected ||
         isFocused ||
         isHovered ||
@@ -317,9 +329,12 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
       ) {
         ctx.beginPath()
         ctx.arc(pos.x, pos.y, NODE_RADIUS + 6, 0, Math.PI * 2)
-        ctx.strokeStyle =
-          activeTagLower && matchesTag ? '#f59e0b' : '#fb923c'
-        ctx.lineWidth = 2.5
+        ctx.strokeStyle = isMultiSelected
+          ? '#34d399'
+          : activeTagLower && matchesTag
+            ? '#f59e0b'
+            : '#fb923c'
+        ctx.lineWidth = isMultiSelected ? 3.5 : 2.5
         ctx.stroke()
       }
 
@@ -357,17 +372,17 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
         ctx.font = '600 12px Inter, system-ui, sans-serif'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'top'
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)'
-        ctx.shadowBlur = 6
-        ctx.fillStyle = '#fdf6f2'
+        ctx.shadowColor = 'rgba(28, 10, 8, 0.92)'
+        ctx.shadowBlur = 7
+        ctx.fillStyle = '#fff9f5'
         ctx.fillText(person.name, pos.x, pos.y + NODE_RADIUS + 8)
-        ctx.shadowBlur = 0
 
         if (person.organization && (zoom >= 0.8 || isHovered || isFocused)) {
-          ctx.font = '400 10.5px Inter, system-ui, sans-serif'
-          ctx.fillStyle = '#b59588'
+          ctx.font = '500 10.5px Inter, system-ui, sans-serif'
+          ctx.fillStyle = '#f5d5c6'
           ctx.fillText(person.organization, pos.x, pos.y + NODE_RADIUS + 24)
         }
+        ctx.shadowBlur = 0
       }
 
       ctx.restore()
@@ -613,12 +628,18 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
     }
   }
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent) => {
     if (dragNodeRef.current) {
       const { id, moved } = dragNodeRef.current
       dragNodeRef.current = null
       if (!moved) {
-        onSelectPerson(id)
+        if (selectMode || e?.shiftKey) {
+          setMultiSelectedIds((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+          )
+        } else {
+          onSelectPerson(id)
+        }
       }
     }
     panDragRef.current = null
@@ -744,6 +765,46 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
         </div>
 
         <div className="graph-control-group">
+          <button
+            type="button"
+            className={`btn btn-sm ${selectMode ? 'btn-add-green' : 'btn-ghost'}`}
+            onClick={() => {
+              setSelectMode((s) => {
+                if (s) setMultiSelectedIds([])
+                return !s
+              })
+            }}
+            title="Select multiple faces to add them to a group (or Shift+Click)"
+          >
+            <CheckSquare size={14} />
+            {selectMode ? 'Selecting' : 'Select'}
+          </button>
+
+          {multiSelectedIds.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-add-green"
+                onClick={() => {
+                  onAddSelectedToGroup(multiSelectedIds)
+                  setMultiSelectedIds([])
+                  setSelectMode(false)
+                }}
+              >
+                <FolderPlus size={14} />
+                Add {multiSelectedIds.length} to Group
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={() => setMultiSelectedIds([])}
+                title="Clear selection"
+              >
+                <X size={13} />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             className="btn btn-sm btn-ghost btn-icon"

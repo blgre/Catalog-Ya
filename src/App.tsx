@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Download,
   Folder,
+  FolderPlus,
   Home,
   Network,
   Plus,
@@ -36,6 +37,7 @@ import { PersonModal } from './components/PersonModal'
 import { PersonDetailDrawer } from './components/PersonDetailDrawer'
 import { RelationshipGraph } from './components/RelationshipGraph'
 import { ImportHubModal } from './components/ImportHubModal'
+import { GroupModal } from './components/GroupModal'
 
 type ActiveView = 'home' | 'directory' | 'graph'
 type HomeFocus = 'favorites' | 'all' | `group:${string}`
@@ -54,6 +56,7 @@ export default function App() {
   const [focusedGraphPersonId, setFocusedGraphPersonId] = useState<string | null>(null)
   const [modalPerson, setModalPerson] = useState<Person | null | undefined>(undefined)
   const [importHubOpen, setImportHubOpen] = useState(false)
+  const [groupModalInitialIds, setGroupModalInitialIds] = useState<string[] | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
   const directorySearchRef = useRef<HTMLInputElement>(null)
@@ -344,6 +347,45 @@ export default function App() {
     setFocusedGraphPersonId(null)
     setImportHubOpen(false)
     flashStatus(`Restored ${imported.people.length} people from backup`)
+  }
+
+  const handleSaveGroup = (
+    groupName: string,
+    selectedPersonIds: string[],
+    additiveOnly: boolean
+  ) => {
+    const clean = groupName.trim()
+    if (!clean) return
+    const lower = clean.toLowerCase()
+    const selectedSet = new Set(selectedPersonIds)
+
+    setDb((prev) => ({
+      ...prev,
+      isSampleData: false,
+      people: prev.people.map((p) => {
+        const currentGroups = p.groups ?? []
+        const hasGroup = currentGroups.some((g) => g.toLowerCase() === lower)
+        const shouldHave = selectedSet.has(p.id)
+
+        if (shouldHave && !hasGroup) {
+          return { ...p, groups: [...currentGroups, clean] }
+        }
+        if (!additiveOnly && !shouldHave && hasGroup) {
+          return {
+            ...p,
+            groups: currentGroups.filter((g) => g.toLowerCase() !== lower),
+          }
+        }
+        return p
+      }),
+    }))
+
+    setGroupModalInitialIds(null)
+    flashStatus(
+      `Saved group “${clean}” (${selectedPersonIds.length} ${
+        selectedPersonIds.length === 1 ? 'person' : 'people'
+      })`
+    )
   }
 
   const renderFilterCard = () => (
@@ -725,7 +767,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Prominent Home Primary CTA */}
+              {/* Prominent Home Primary CTAs */}
               {!isSearchingOrFiltering && (
                 <div className="intro-primary-cta">
                   <button
@@ -735,6 +777,14 @@ export default function App() {
                   >
                     <Plus size={18} />
                     Add Person
+                  </button>
+                  <button
+                    type="button"
+                    className="btn intro-group-btn"
+                    onClick={() => setGroupModalInitialIds([])}
+                  >
+                    <FolderPlus size={17} />
+                    Add Group
                   </button>
                 </div>
               )}
@@ -1060,6 +1110,7 @@ export default function App() {
             onSelectPerson={(id) => setSelectedPersonId(id)}
             onClearFocus={() => setFocusedGraphPersonId(null)}
             onSelectTag={(tag) => setActiveTag(tag)}
+            onAddSelectedToGroup={(ids) => setGroupModalInitialIds(ids)}
           />
         )}
       </main>
@@ -1109,6 +1160,17 @@ export default function App() {
           onImportPeople={handleBatchImport}
           onRestoreBackup={handleRestoreBackup}
           onClose={() => setImportHubOpen(false)}
+        />
+      )}
+
+      {/* Add / Edit Group Modal */}
+      {groupModalInitialIds !== null && (
+        <GroupModal
+          people={db.people}
+          existingGroups={allGroups.map((g) => g.group)}
+          initialSelectedIds={groupModalInitialIds}
+          onSave={handleSaveGroup}
+          onClose={() => setGroupModalInitialIds(null)}
         />
       )}
 
