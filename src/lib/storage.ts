@@ -1,5 +1,13 @@
 import { AVATAR_COLORS, DatabaseState, Person, Relationship } from '../types'
 import { SAMPLE_DATABASE } from './sampleData'
+import {
+  blobToDataUrl,
+  getAllPhotoBlobs,
+  loadStateFromIndexedDb,
+  registerPhotoObjectUrl,
+  savePhotoBlob,
+  saveStateToIndexedDb,
+} from './indexedDb'
 
 const STORAGE_KEY = 'person_database_v1'
 
@@ -67,6 +75,75 @@ export function saveDatabase(state: DatabaseState): void {
   }
 }
 
+/**
+ * Primary async loader: reads from IndexedDB first. If IndexedDB is empty,
+ * seamlessly migrates any existing localStorage data (including base64 photos)
+ * into IndexedDB without losing a single byte.
+ */
+export async function loadDatabaseAsync(): Promise<DatabaseState> {
+  try {
+    const idbState = await loadStateFromIndexedDb()
+    if (idbState) return idbState
+
+    // Migrate from localStorage (or sample data) into IndexedDB
+    const legacy = loadDatabase()
+    await saveStateToIndexedDb(legacy)
+    const hydrated = await loadStateFromIndexedDb()
+    return hydrated ?? legacy
+  } catch (err) {
+    console.warn('IndexedDB unavailable, falling back to localStorage:', err)
+    return loadDatabase()
+  }
+}
+
+/**
+ * Primary async saver: persists metadata + binary photo Blobs to IndexedDB.
+ */
+export async function saveDatabaseAsync(state: DatabaseState): Promise<void> {
+  try {
+    await saveStateToIndexedDb(state)
+  } catch (err) {
+    console.error('IndexedDB save failed, trying localStorage fallback:', err)
+    saveDatabase(state)
+    throw err
+  }
+}
+
+/**
+ * Exports a portable JSON backup with binary photo Blobs converted back
+ * to inline base64 data URLs so backups work anywhere.
+ */
+export async function exportDatabaseJsonAsync(state: DatabaseState): Promise<string> {
+  let photoBlobs = new Map<string, Blob>()
+  try {
+    photoBlobs = await getAllPhotoBlobs()
+  } catch {
+    // ignore
+  }
+
+  const portablePeople = await Promise.all(
+    state.people.map(async (p) => {
+      const blob = photoBlobs.get(p.id)
+      if (blob) {
+        const dataUrl = await blobToDataUrl(blob)
+        return { ...p, photoUrl: dataUrl }
+      }
+      return p
+    })
+  )
+
+  return JSON.stringify(
+    {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      people: portablePeople,
+      relationships: state.relationships,
+    },
+    null,
+    2
+  )
+}
+
 export function exportDatabaseJson(state: DatabaseState): string {
   return JSON.stringify(
     {
@@ -94,10 +171,11 @@ export function parseImportedDatabase(jsonText: string): DatabaseState {
 }
 
 /**
- * Resize and compress an uploaded photo to a 256x256 square JPEG data URL
- * so face photos stay crisp while keeping localStorage light and fast.
+ * Resize and compress an uploaded photo to a 400x400 square JPEG Blob,
+ * store it in IndexedDB when personId is provided, and return a fast Object URL
+ * (or base64 data URL fallback).
  */
-export function compressPhotoFile(file: File): Promise<string> {
+export function compressPhotoToBlob(file: File): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onerror = () => reject(new Error('Could not read image file'))
@@ -114,17 +192,36 @@ export function compressPhotoFile(file: File): Promise<string> {
           reject(new Error('Canvas not supported'))
           return
         }
-        // Center-crop to square
         const minSide = Math.min(img.width, img.height)
         const sx = (img.width - minSide) / 2
         const sy = (img.height - minSide) / 2
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size)
-        resolve(canvas.toDataURL('image/jpeg', 0.82))
+        canvas.toBlob(
+          (blob) => {
+            if (blob) resolve(blob)
+            else reject(new Error('Could not encode JPEG'))
+          },
+          'image/jpeg',
+          0.82
+        )
       }
       img.src = reader.result as string
     }
     reader.readAsDataURL(file)
   })
+}
+
+export async function compressPhotoFile(file: File, personId?: string): Promise<string> {
+  const blob = await compressPhotoToBlob(file)
+  if (personId) {
+    try {
+      await savePhotoBlob(personId, blob)
+      return registerPhotoObjectUrl(personId, blob)
+    } catch {
+      // Fallback to data URL if IndexedDB isn't available
+    }
+  }
+  return blobToDataUrl(blob)
 }
 
 export interface ResolvedConnection {
@@ -136,6 +233,48 @@ export interface ResolvedConnection {
    * 'incoming': otherPerson knows / is cognizant of this person
    */
   perspective: 'mutual' | 'outgoing' | 'incoming'
+}
+
+/**
+ * O(N + E) precomputed adjacency map for every person.
+ * Avoids scanning all relationships per rendered card.
+ */
+export function buildConnectionsMap(
+  people: Person[],
+  relationships: Relationship[]
+): Map<string, ResolvedConnection[]> {
+  const peopleById = new Map(people.map((p) => [p.id, p]))
+  const map = new Map<string, ResolvedConnection[]>()
+
+  for (const rel of relationships) {
+    const source = peopleById.get(rel.sourceId)
+    const target = peopleById.get(rel.targetId)
+    if (!source || !target) continue
+
+    let srcList = map.get(source.id)
+    if (!srcList) {
+      srcList = []
+      map.set(source.id, srcList)
+    }
+    srcList.push({
+      relationship: rel,
+      otherPerson: target,
+      perspective: rel.direction === 'mutual' ? 'mutual' : 'outgoing',
+    })
+
+    let tgtList = map.get(target.id)
+    if (!tgtList) {
+      tgtList = []
+      map.set(target.id, tgtList)
+    }
+    tgtList.push({
+      relationship: rel,
+      otherPerson: source,
+      perspective: rel.direction === 'mutual' ? 'mutual' : 'incoming',
+    })
+  }
+
+  return map
 }
 
 export function getConnectionsForPerson(

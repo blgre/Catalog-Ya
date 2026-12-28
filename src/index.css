@@ -201,6 +201,18 @@ button {
   border-color: var(--accent-hover);
 }
 
+.btn-add-green {
+  background: linear-gradient(135deg, #10b981, #059669);
+  border-color: #34d399;
+  color: #ffffff;
+}
+
+.btn-add-green:hover {
+  background: linear-gradient(135deg, #34d399, #10b981);
+  border-color: #6ee7b7;
+  color: #ffffff;
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;
@@ -601,6 +613,26 @@ button {
   border-top: none;
 }
 
+.intro-primary-cta {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.intro-add-btn {
+  padding: 12px 28px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+  gap: 8px;
+  box-shadow: 0 10px 26px rgba(24, 10, 8, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.22) inset;
+}
+
+.intro-add-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 32px rgba(24, 10, 8, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.28) inset;
+}
+
 .intro-shortcuts-section {
   width: 100%;
   display: flex;
@@ -872,6 +904,9 @@ button {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 18px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .filter-category-block {

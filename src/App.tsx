@@ -20,17 +20,18 @@ import {
 } from 'lucide-react'
 import { DatabaseState, Person, Relationship } from './types'
 import {
+  buildConnectionsMap,
   categorizeKnowledgeTags,
-  exportDatabaseJson,
+  exportDatabaseJsonAsync,
   getAllGroups,
   getAllKnowledgeTags,
   getAllOrganizations,
-  getConnectionsForPerson,
   getInitials,
   loadDatabase,
-  saveDatabase,
+  loadDatabaseAsync,
+  saveDatabaseAsync,
 } from './lib/storage'
-import { PersonCard } from './components/PersonCard'
+import { VirtualizedPeopleList } from './components/VirtualizedPeopleList'
 import { PersonModal } from './components/PersonModal'
 import { PersonDetailDrawer } from './components/PersonDetailDrawer'
 import { RelationshipGraph } from './components/RelationshipGraph'
@@ -41,6 +42,7 @@ type HomeFocus = 'favorites' | 'all' | `group:${string}`
 
 export default function App() {
   const [db, setDb] = useState<DatabaseState>(() => loadDatabase())
+  const [hydrated, setHydrated] = useState(false)
   const [view, setView] = useState<ActiveView>('home')
   const [searchQuery, setSearchQuery] = useState('')
   const [homeFocus, setHomeFocus] = useState<HomeFocus>('favorites')
@@ -55,11 +57,34 @@ export default function App() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
 
   const directorySearchRef = useRef<HTMLInputElement>(null)
+  const directoryScrollRef = useRef<HTMLDivElement>(null)
+  const skipNextSaveRef = useRef(true)
 
-  // Persist every change locally
+  // Hydrate from IndexedDB on startup (auto-migrating existing localStorage data)
   useEffect(() => {
-    saveDatabase(db)
-  }, [db])
+    let active = true
+    loadDatabaseAsync().then((loaded) => {
+      if (!active) return
+      skipNextSaveRef.current = true
+      setDb(loaded)
+      setHydrated(true)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Persist every change asynchronously to IndexedDB (binary photo Blobs)
+  useEffect(() => {
+    if (!hydrated) return
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false
+      return
+    }
+    saveDatabaseAsync(db).catch(() => {
+      setStatusMessage('Warning: Could not save changes to browser storage.')
+    })
+  }, [db, hydrated])
 
   const flashStatus = (msg: string) => {
     setStatusMessage(msg)
@@ -189,17 +214,20 @@ export default function App() {
     homeFocus,
   ])
 
+  // Precomputed O(N + E) adjacency map for instant lookups across cards & suggestions
+  const connectionsByPersonId = useMemo(
+    () => buildConnectionsMap(db.people, db.relationships),
+    [db.people, db.relationships]
+  )
+
   const selectedPerson = useMemo(
     () => db.people.find((p) => p.id === selectedPersonId) ?? null,
     [db.people, selectedPersonId]
   )
 
   const selectedConnections = useMemo(
-    () =>
-      selectedPerson
-        ? getConnectionsForPerson(selectedPerson.id, db.people, db.relationships)
-        : [],
-    [selectedPerson, db.people, db.relationships]
+    () => (selectedPerson ? connectionsByPersonId.get(selectedPerson.id) ?? [] : []),
+    [selectedPerson, connectionsByPersonId]
   )
 
   const handleSavePerson = (person: Person) => {
@@ -283,8 +311,8 @@ export default function App() {
     flashStatus('Sample data cleared — ready for your own people!')
   }
 
-  const handleExport = () => {
-    const json = exportDatabaseJson(db)
+  const handleExport = async () => {
+    const json = await exportDatabaseJsonAsync(db)
     const blob = new Blob([json], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -498,14 +526,6 @@ export default function App() {
             <Upload size={14} />
             Import
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setModalPerson(null)}
-          >
-            <Plus size={15} />
-            Add Person
-          </button>
         </div>
       </header>
 
@@ -643,11 +663,8 @@ export default function App() {
                     ) : (
                       <div className="home-suggestions-list">
                         {displayedPeople.slice(0, 5).map((person) => {
-                          const connCount = getConnectionsForPerson(
-                            person.id,
-                            db.people,
-                            db.relationships
-                          ).length
+                          const connCount =
+                            connectionsByPersonId.get(person.id)?.length ?? 0
                           const subtitle = [person.role, person.organization]
                             .filter(Boolean)
                             .join(' · ')
@@ -708,6 +725,20 @@ export default function App() {
                 )}
               </div>
 
+              {/* Prominent Home Primary CTA */}
+              {!isSearchingOrFiltering && (
+                <div className="intro-primary-cta">
+                  <button
+                    type="button"
+                    className="btn btn-add-green intro-add-btn"
+                    onClick={() => setModalPerson(null)}
+                  >
+                    <Plus size={18} />
+                    Add Person
+                  </button>
+                </div>
+              )}
+
               {/* Google-style Shortcut Tiles: Favorites, Groups, All People, Graph */}
               <div className="intro-shortcuts-section">
                 <div className="intro-shortcuts-grid">
@@ -765,18 +796,6 @@ export default function App() {
                       {db.relationships.length} links
                     </span>
                   </button>
-
-                  <button
-                    type="button"
-                    className="shortcut-tile add"
-                    onClick={() => setModalPerson(null)}
-                  >
-                    <div className="shortcut-tile-icon">
-                      <Plus size={20} />
-                    </div>
-                    <span className="shortcut-tile-label">Add Person</span>
-                    <span className="shortcut-tile-count">New profile</span>
-                  </button>
                 </div>
               </div>
 
@@ -804,7 +823,7 @@ export default function App() {
             </div>
           </div>
         ) : view === 'directory' ? (
-          <div className="directory-container">
+          <div ref={directoryScrollRef} className="directory-container">
             <div className="home-shell">
               {/* 1. Clean Search Bar + Toggleable Filter Card Button */}
               <div className="home-search-bar">
@@ -946,6 +965,15 @@ export default function App() {
                       <span className="tag-count">{db.people.length}</span>
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-add-green btn-sm"
+                    onClick={() => setModalPerson(null)}
+                  >
+                    <Plus size={14} />
+                    Add Person
+                  </button>
                 </div>
               )}
 
@@ -1010,22 +1038,14 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="people-grid">
-                  {displayedPeople.map((person) => (
-                    <PersonCard
-                      key={person.id}
-                      person={person}
-                      connections={getConnectionsForPerson(
-                        person.id,
-                        db.people,
-                        db.relationships
-                      )}
-                      selected={selectedPersonId === person.id}
-                      onSelect={() => setSelectedPersonId(person.id)}
-                      onToggleFavorite={handleToggleFavorite}
-                    />
-                  ))}
-                </div>
+                <VirtualizedPeopleList
+                  people={displayedPeople}
+                  connectionsByPersonId={connectionsByPersonId}
+                  selectedPersonId={selectedPersonId}
+                  scrollContainerRef={directoryScrollRef}
+                  onSelectPerson={(id) => setSelectedPersonId(id)}
+                  onToggleFavorite={handleToggleFavorite}
+                />
               )}
             </div>
           </div>
