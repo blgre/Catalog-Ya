@@ -13,7 +13,7 @@ npm run dev      # Local dev server at http://127.0.0.1:5173/
 npm run build    # TypeScript check + production bundle in dist/
 ```
 
-All user data is stored locally in the browser under `localStorage["person_database_v1"]` and can be exported/restored anytime via **Export** / **Import → Catalog-Ya JSON Backup**.
+All user data is stored locally in **IndexedDB** (`catalog_ya_db`, with face portraits stored as compact binary JPEG `Blob`s and automatic lossless migration from legacy `localStorage["person_database_v1"]`). Portable backups can be exported/restored anytime via **Export** / **Import → Catalog-Ya JSON Backup**.
 
 ---
 
@@ -22,7 +22,8 @@ All user data is stored locally in the browser under `localStorage["person_datab
 | File | Responsibility |
 | --- | --- |
 | `src/types.ts` | Core schema (`Person`, `Relationship`, `ClosenessLevel`, `DatabaseState`) and metadata for the 5 closeness/awareness tiers (`Cognizant`, `Acquaintance`, `Knows Well`, `Close`, `Inner Circle`). |
-| `src/lib/storage.ts` | `localStorage` persistence, JSON export/import, 400×400 face portrait compression (`compressPhotoFile`), connection resolution, group/org aggregators, and automatic knowledge categorization. |
+| `src/lib/indexedDb.ts` | Async IndexedDB store (`state` + binary `photos` `Blob` store) with zero-copy Object URL hydration and automatic orphan photo cleanup. |
+| `src/lib/storage.ts` | Async IndexedDB loader/saver with automatic `localStorage` migration, portable JSON export/import, 400×400 JPEG portrait compression, `O(N + E)` adjacency map (`buildConnectionsMap`), and knowledge categorization. |
 | `src/lib/linkedin.ts` | RFC-4180 CSV parser for LinkedIn's `Connections.csv` export (handles preamble notes, deduplication, group tagging, and optional same-company auto-linking). |
 | `src/lib/facebook.ts` | Parser for Facebook's `your_friends.json` (`friends_v2` / `friends`) export with UTF-8 encoding cleanup and timestamp parsing. |
 | `src/lib/sampleData.ts` | Starter dataset shown on first launch (clearable in 1 click). |
@@ -30,7 +31,8 @@ All user data is stored locally in the browser under `localStorage["person_datab
 | `src/components/PersonCard.tsx` | 1-per-row portrait-first profile card (`156×156` rounded-square portrait, favorite star, knowledge pills, linked people stack). |
 | `src/components/PersonModal.tsx` | Create/Edit profile modal with face photo upload, groups, favorite toggle, "What They Know" tags, notes, and contact fields. |
 | `src/components/PersonDetailDrawer.tsx` | Slide-over profile viewer + **"People They Know"** manager with **searchable person picker**, inline closeness editor, direction (`Mutual` vs `One-way`), and connection search filter. |
-| `src/components/RelationshipGraph.tsx` | Interactive SVG force-directed graph with closeness-encoded edges, one-way arrows, pan/zoom, node dragging, and closeness/topic filters. |
+| `src/components/VirtualizedPeopleList.tsx` | Windowed virtualizer for the 1-per-row portrait feed — renders only visible cards (+ overscan) when viewing >24 people for locked 60 FPS scrolling at 5,000+ contacts. |
+| `src/components/RelationshipGraph.tsx` | HiDPI HTML5 `<canvas>` force-directed graph with clamped physics, collision separation, auto-fit camera, closeness-encoded edges, one-way arrows, pan/zoom, and node dragging. |
 | `src/components/ImportHubModal.tsx` | Unified multi-source Import card (**LinkedIn**, **Facebook**, **Catalog-Ya JSON Backup**). |
 | `public/logo.png` | Transparent Catalog-Ya logo (also wired as browser favicon in `index.html`). |
 
@@ -65,39 +67,32 @@ To avoid touching your real browser `localStorage` data, we benchmarked the exac
 
 ---
 
-### Bottlenecks & Usability Limits Found (Prioritized)
+### Bottlenecks & Usability Limits Found — and Fixes Applied
 
-#### 1. CRITICAL — `localStorage` 5 MB Quota Wall with Face Photos (~165 contacts)
-- **Cause**: Each uploaded 400×400 portrait is stored inline as a base64 JPEG (~25–35 KB). At ~165 contacts with photos, `localStorage.setItem` hits the browser's 5 MB quota and throws `QuotaExceededError` (currently caught and logged in `storage.ts`, which would silently stop saving new changes).
-- **Recommended Fix**:
-  - Migrate storage from `localStorage` to **IndexedDB** (supports hundreds of MBs to GBs locally and runs asynchronously so saves never block typing/clicks), OR store compressed photo `Blob`s in IndexedDB while keeping lightweight JSON metadata in `localStorage`.
-  - Add a visible toast warning if a save ever fails, so data loss can never happen silently.
+#### 1. CRITICAL — `localStorage` 5 MB Quota Wall with Face Photos (~165 contacts) ✅ FIXED
+- **Root Cause**: Inline base64 400×400 portraits (~30 KB each) hit the 5 MB `localStorage` quota around ~165 contacts and blocked the UI thread on synchronous `JSON.stringify`.
+- **Implemented Fix**: Migrated persistence to async **IndexedDB** (`src/lib/indexedDb.ts`) storing portraits as binary JPEG `Blob`s hydrated via zero-copy `URL.createObjectURL`, with automatic lossless migration of existing `localStorage` data and visible error toasts if a save ever fails.
 
-#### 2. HIGH — Relationship Graph Explosion & Overlap at 100+ Nodes
-- **Cause**:
-  - In `RelationshipGraph.tsx`, repulsion (`24000 / distSq`) has no upper force cap, so nearby nodes launch outward to a **2,604 × 8,470 px** canvas at 100 nodes (pushing most nodes off-screen), while tightly linked clusters still leave **31 overlapping node pairs**.
-  - Re-rendering 100+ SVG `<g>` nodes and 180+ `<line>` edges 60 times/sec via `setTick` adds heavy SVG DOM churn on slower laptops/phones.
-- **Recommended Fix**:
-  - Clamp per-pair repulsion force (e.g. `Math.min(force, 10)`) and add a gentle collision-separation pass (`minDist = 80px`).
-  - Add an **"Auto-fit"** camera calculation once the layout settles so all visible nodes frame cleanly inside the viewport.
-  - When `people.length > 40`, default the Graph view to **Favorites / selected Group / 2-hop ego-network** with a toggle for "Show entire network".
+#### 2. HIGH — Relationship Graph Explosion & Overlap at 100+ Nodes ✅ FIXED
+- **Root Cause**: Unclamped repulsion (`24000 / distSq`) exploded 100 nodes out to `2,604 × 8,470 px` with 31 overlapping pairs, and 60 FPS SVG DOM updates caused heavy browser paint churn.
+- **Implemented Fix**: Rewrote `RelationshipGraph.tsx` onto a Retina/HiDPI **HTML5 `<canvas>`** with zero React re-renders during physics/pan/zoom, clamped repulsion (`Math.min(18000 / distSq, 10)`), collision separation (`78 px`), golden-angle initial spiral placement, and an **Auto-fit** camera.
 
-#### 3. MEDIUM — O(N · (N + E)) Connection Lookup on Every Directory Render
-- **Cause**: In `App.tsx`, `displayedPeople.map(...)` calls `getConnectionsForPerson(person.id, db.people, db.relationships)` inside the render loop for each card, allocating a new `Map(people)` and scanning all `relationships` `N` times per render (~8 ms at 100 contacts, ~21 ms at 500 contacts).
-- **Recommended Fix**: Precompute a `connectionsByPersonId: Map<string, ResolvedConnection[]>` once inside a single `useMemo` (`O(N + E)` — reduces lookup overhead by ~50–100×).
+#### 3. MEDIUM — `O(N · (N + E))` Connection Lookup on Every Directory Render ✅ FIXED
+- **Root Cause**: Calling `getConnectionsForPerson` inside `displayedPeople.map(...)` allocated `N` Maps and scanned all relationships `N` times per render (~8 ms at 100 contacts, ~21 ms at 500 contacts).
+- **Implemented Fix**: Precomputed `connectionsByPersonId` once via `buildConnectionsMap` inside `useMemo` (`O(N + E)`).
 
-#### 4. MEDIUM — Categorized Filter Card Vertical Overflow
-- **Cause**: With 30+ organizations and 30+ knowledge tags, toggling **Filters** renders every chip at once without a `max-height` or per-category cap, making the Filter Card tall enough to push results off-screen.
-- **Recommended Fix**: Give `.filter-card-sections` a `max-height: 320px; overflow-y: auto` (and/or show top 8 chips per category with a `"Show all"` toggle).
+#### 4. MEDIUM — Categorized Filter Card Vertical Overflow ✅ FIXED
+- **Root Cause**: 30+ organizations and 30+ tags expanded the Filter Card vertically past the viewport.
+- **Implemented Fix**: Added `max-height: 320px; overflow-y: auto` to `.filter-card-sections`.
 
-#### 5. LOW — Long Vertical Scroll in `All People` (1-per-row)
-- **Cause**: At 100+ contacts, `All People` renders ~33,000 px of vertical cards at once.
-- **Recommended Fix**: Render the first 25 cards with a clean **"Load 25 more"** button (or infinite scroll) when viewing `All People` with >30 contacts.
+#### 5. LOW — Long Vertical Scroll in `All People` (1-per-row) ✅ FIXED
+- **Root Cause**: Rendering 100+ full portrait cards simultaneously created ~33,000 px of live DOM nodes.
+- **Implemented Fix**: Added `VirtualizedPeopleList.tsx` which automatically virtualizes lists over 24 contacts, mounting only the visible viewport window + 4 overscan cards.
 
 ---
 
 ## 4. Roadmap for Future Versions
-- **IndexedDB Photo & Data Storage** (unlocks 1,000+ contacts with full-resolution portraits).
 - **Google Drive Backup & Restore** (`drive.file` OAuth scope for effortless cross-device sync).
 - **Name & Face Recall Mode** (flashcard review before meetings/events).
+- **Native Desktop App (Tauri + Rust + SQLite)** for native filesystem storage and tiny binary footprint.
 - **Cloud / Team Sync** (swap `src/lib/storage.ts` repository to Supabase/Postgres for multi-user business workspaces).
