@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckSquare, FolderPlus, Maximize2, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { CheckSquare, FolderPlus, Maximize2, Move, RotateCcw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react'
 import {
   CLOSENESS_LEVELS,
   CLOSENESS_MAP,
   ClosenessLevel,
+  GraphNodeCoord,
   Person,
   Relationship,
 } from '../types'
 import { getInitials } from '../lib/storage'
+import {
+  clearGraphPositionsBinary,
+  loadGraphPositionsBinary,
+  saveGraphPositionsBinary,
+} from '../lib/indexedDb'
 
 interface RelationshipGraphProps {
   people: Person[]
@@ -16,6 +22,8 @@ interface RelationshipGraphProps {
   focusedPersonId: string | null
   activeTag: string | null
   allTags: { tag: string; count: number }[]
+  legacySavedPositions?: Record<string, GraphNodeCoord>
+  onLayoutResetToast?: () => void
   onSelectPerson: (personId: string) => void
   onClearFocus: () => void
   onSelectTag: (tag: string | null) => void
@@ -32,6 +40,19 @@ interface NodePos {
 
 const NODE_RADIUS = 26
 const MIN_NODE_DIST = 78
+const GRAPH_MIN_CLOSENESS_KEY = 'catalog_ya_graph_min_closeness'
+
+function loadSavedMinCloseness(): ClosenessLevel {
+  try {
+    const saved = window.localStorage.getItem(GRAPH_MIN_CLOSENESS_KEY)
+    if (saved && saved in CLOSENESS_MAP) {
+      return saved as ClosenessLevel
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'cognizant'
+}
 
 function pointToSegmentDist(
   px: number,
@@ -56,6 +77,8 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   focusedPersonId,
   activeTag,
   allTags,
+  legacySavedPositions,
+  onLayoutResetToast,
   onSelectPerson,
   onClearFocus,
   onSelectTag,
@@ -64,12 +87,85 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [size, setSize] = useState({ width: 960, height: 640 })
-  const [minCloseness, setMinCloseness] = useState<ClosenessLevel>('cognizant')
+  const [minCloseness, setMinCloseness] = useState<ClosenessLevel>(loadSavedMinCloseness)
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GRAPH_MIN_CLOSENESS_KEY, minCloseness)
+    } catch {
+      // ignore storage errors
+    }
+  }, [minCloseness])
   const [hoveredRelId, setHoveredRelId] = useState<string | null>(null)
   const [cursorStyle, setCursorStyle] = useState<'grab' | 'grabbing' | 'pointer'>('grab')
   const [selectMode, setSelectMode] = useState(false)
+  const [moveClusterMode, setMoveClusterMode] = useState(false)
+  const [layoutVersion, setLayoutVersion] = useState(0)
+  const [positionsHydrated, setPositionsHydrated] = useState(false)
   const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([])
   const multiSelectedSetRef = useRef<Set<string>>(new Set())
+  const savedPositionsMapRef = useRef<Map<string, GraphNodeCoord>>(new Map())
+  const saveTimerRef = useRef<number | null>(null)
+  const dirtyPositionsRef = useRef(false)
+
+  // Load packed Float32Array positions directly from dedicated IndexedDB store once on mount
+  useEffect(() => {
+    let active = true
+    loadGraphPositionsBinary()
+      .then((map) => {
+        if (!active) return
+        if (map.size > 0) {
+          savedPositionsMapRef.current = map
+        } else if (legacySavedPositions) {
+          const fallback = new Map<string, GraphNodeCoord>()
+          for (const [id, coord] of Object.entries(legacySavedPositions)) {
+            fallback.set(id, coord)
+          }
+          savedPositionsMapRef.current = fallback
+        }
+        setPositionsHydrated(true)
+      })
+      .catch(() => {
+        if (active) setPositionsHydrated(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [legacySavedPositions])
+
+  // Flush any pending debounced graph position write immediately on unmount or pagehide
+  const flushSavePositionsNow = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (!dirtyPositionsRef.current) return
+    dirtyPositionsRef.current = false
+    const snapshot = new Map<string, GraphNodeCoord>()
+    positionsRef.current.forEach((pos, id) => {
+      snapshot.set(id, { x: pos.x, y: pos.y })
+    })
+    savedPositionsMapRef.current = snapshot
+    saveGraphPositionsBinary(snapshot).catch(() => {})
+  }, [])
+
+  const scheduleSavePositions = useCallback(() => {
+    dirtyPositionsRef.current = true
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      flushSavePositionsNow()
+    }, 250)
+  }, [flushSavePositionsNow])
+
+  useEffect(() => {
+    window.addEventListener('pagehide', flushSavePositionsNow)
+    return () => {
+      window.removeEventListener('pagehide', flushSavePositionsNow)
+      flushSavePositionsNow()
+    }
+  }, [flushSavePositionsNow])
 
   useEffect(() => {
     multiSelectedSetRef.current = new Set(multiSelectedIds)
@@ -82,7 +178,13 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   const hoveredNodeIdRef = useRef<string | null>(null)
   const hoveredRelIdRef = useRef<string | null>(null)
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map())
-  const dragNodeRef = useRef<{ id: string; moved: boolean } | null>(null)
+  const dragNodeRef = useRef<{
+    id: string
+    moved: boolean
+    startWorldX: number
+    startWorldY: number
+    clusterStartPos: Map<string, { x: number; y: number }> | null
+  } | null>(null)
   const panDragRef = useRef<{
     startX: number
     startY: number
@@ -411,12 +513,31 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
       Math.min(460, Math.sqrt(Math.max(people.length, 1)) * 58)
     )
 
+    if (!positionsHydrated) return
+
     const currentIds = new Set(people.map((p) => p.id))
     for (const id of map.keys()) {
       if (!currentIds.has(id)) map.delete(id)
     }
 
+    const saved = savedPositionsMapRef.current
+    const pinnedIds = new Set<string>()
+
     people.forEach((p, idx) => {
+      const savedCoord = saved.get(p.id)
+      if (savedCoord && Number.isFinite(savedCoord.x) && Number.isFinite(savedCoord.y)) {
+        pinnedIds.add(p.id)
+        if (!map.has(p.id)) {
+          map.set(p.id, {
+            id: p.id,
+            x: savedCoord.x,
+            y: savedCoord.y,
+            vx: 0,
+            vy: 0,
+          })
+        }
+        return
+      }
       if (!map.has(p.id)) {
         // Golden-angle spiral placement prevents initial overlapping spikes
         const angle = idx * 2.399963229728653
@@ -436,6 +557,12 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
 
     if (people.length === 0) {
       drawRef.current()
+      return
+    }
+
+    // If every person already has a saved position, preserve exact layout without re-running physics
+    if (pinnedIds.size === people.length) {
+      fitToScreen()
       return
     }
 
@@ -491,10 +618,10 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
         b.vy -= fy
       }
 
-      // 3. Centering gravity + damping
+      // 3. Centering gravity + damping (keep user-pinned nodes rock-solid)
       let maxSpeed = 0
       for (const n of nodes) {
-        if (dragNodeRef.current?.id === n.id) {
+        if (dragNodeRef.current?.id === n.id || pinnedIds.has(n.id)) {
           n.vx = 0
           n.vy = 0
           continue
@@ -522,7 +649,7 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
 
     frameId = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frameId)
-  }, [people, visibleRelationships, size.width, size.height, fitToScreen])
+  }, [people, visibleRelationships, size.width, size.height, fitToScreen, layoutVersion, positionsHydrated])
 
   // Redraw when selection/focus/tag changes
   useEffect(() => {
@@ -572,11 +699,66 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
     return null
   }
 
+  // Precompute adjacency list once per relationship change for O(V+E) cluster drags
+  const adjacencyMap = useMemo(() => {
+    const adj = new Map<string, string[]>()
+    for (const rel of visibleRelationships) {
+      let s = adj.get(rel.sourceId)
+      if (!s) {
+        s = []
+        adj.set(rel.sourceId, s)
+      }
+      let t = adj.get(rel.targetId)
+      if (!t) {
+        t = []
+        adj.set(rel.targetId, t)
+      }
+      s.push(rel.targetId)
+      t.push(rel.sourceId)
+    }
+    return adj
+  }, [visibleRelationships])
+
+  const getConnectedComponent = useCallback(
+    (startId: string): string[] => {
+      const visited = new Set<string>([startId])
+      const queue = [startId]
+      while (queue.length > 0) {
+        const cur = queue.shift()!
+        const neighbors = adjacencyMap.get(cur)
+        if (!neighbors) continue
+        for (const n of neighbors) {
+          if (!visited.has(n)) {
+            visited.add(n)
+            queue.push(n)
+          }
+        }
+      }
+      return Array.from(visited)
+    },
+    [adjacencyMap]
+  )
+
   const handlePointerDown = (e: React.PointerEvent) => {
     const world = screenToWorld(e.clientX, e.clientY)
     const hitNode = findNodeAt(world.x, world.y)
     if (hitNode) {
-      dragNodeRef.current = { id: hitNode, moved: false }
+      let clusterStartPos: Map<string, { x: number; y: number }> | null = null
+      if (moveClusterMode || e.altKey || e.ctrlKey) {
+        const componentIds = getConnectedComponent(hitNode)
+        clusterStartPos = new Map()
+        for (const id of componentIds) {
+          const pos = positionsRef.current.get(id)
+          if (pos) clusterStartPos.set(id, { x: pos.x, y: pos.y })
+        }
+      }
+      dragNodeRef.current = {
+        id: hitNode,
+        moved: false,
+        startWorldX: world.x,
+        startWorldY: world.y,
+        clusterStartPos,
+      }
       setCursorStyle('grabbing')
       return
     }
@@ -592,11 +774,29 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
   const handlePointerMove = (e: React.PointerEvent) => {
     if (dragNodeRef.current) {
       const world = screenToWorld(e.clientX, e.clientY)
-      const pos = positionsRef.current.get(dragNodeRef.current.id)
+      const drag = dragNodeRef.current
+      const dx = world.x - drag.startWorldX
+      const dy = world.y - drag.startWorldY
+      if (Math.hypot(dx, dy) > 2) {
+        drag.moved = true
+      }
+
+      if (drag.clusterStartPos) {
+        drag.clusterStartPos.forEach((orig, id) => {
+          const pos = positionsRef.current.get(id)
+          if (pos) {
+            pos.x = orig.x + dx
+            pos.y = orig.y + dy
+          }
+        })
+        drawRef.current()
+        return
+      }
+
+      const pos = positionsRef.current.get(drag.id)
       if (pos) {
         pos.x = world.x
         pos.y = world.y
-        dragNodeRef.current.moved = true
         drawRef.current()
       }
       return
@@ -632,7 +832,9 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
     if (dragNodeRef.current) {
       const { id, moved } = dragNodeRef.current
       dragNodeRef.current = null
-      if (!moved) {
+      if (moved) {
+        scheduleSavePositions()
+      } else {
         if (selectMode || e?.shiftKey) {
           setMultiSelectedIds((prev) =>
             prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -767,8 +969,22 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
         <div className="graph-control-group">
           <button
             type="button"
+            className={`btn btn-sm ${moveClusterMode ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => {
+              setMoveClusterMode((m) => !m)
+              setSelectMode(false)
+            }}
+            title="Drag any person to move their entire connected cluster together (or hold Alt/Ctrl while dragging)"
+          >
+            <Move size={14} />
+            {moveClusterMode ? 'Moving Cluster' : 'Move Cluster'}
+          </button>
+
+          <button
+            type="button"
             className={`btn btn-sm ${selectMode ? 'btn-add-green' : 'btn-ghost'}`}
             onClick={() => {
+              setMoveClusterMode(false)
               setSelectMode((s) => {
                 if (s) setMultiSelectedIds([])
                 return !s
@@ -829,28 +1045,34 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
           >
             <Maximize2 size={14} />
           </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost btn-icon"
+            onClick={() => {
+              if (saveTimerRef.current !== null) {
+                window.clearTimeout(saveTimerRef.current)
+                saveTimerRef.current = null
+              }
+              dirtyPositionsRef.current = false
+              positionsRef.current.clear()
+              savedPositionsMapRef.current.clear()
+              clearGraphPositionsBinary().catch(() => {})
+              onLayoutResetToast?.()
+              setLayoutVersion((v) => v + 1)
+            }}
+            title="Reset saved positions and auto-arrange graph"
+          >
+            <RotateCcw size={14} />
+          </button>
         </div>
       </div>
 
       {/* Hovered Edge Tooltip */}
       {hoveredRel && (
         <div
+          className="graph-edge-tooltip"
           style={{
-            position: 'absolute',
-            top: 70,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(18, 22, 32, 0.96)',
-            border: `1px solid ${CLOSENESS_MAP[hoveredRel.closeness].color}`,
-            borderRadius: 10,
-            padding: '8px 14px',
-            fontSize: 12.5,
-            zIndex: 20,
-            pointerEvents: 'none',
-            boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
+            borderLeft: `4px solid ${CLOSENESS_MAP[hoveredRel.closeness].color}`,
           }}
         >
           <strong>
@@ -863,15 +1085,16 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
             style={{
               background: CLOSENESS_MAP[hoveredRel.closeness].bg,
               color: CLOSENESS_MAP[hoveredRel.closeness].color,
+              borderRadius: 3,
             }}
           >
             {CLOSENESS_MAP[hoveredRel.closeness].shortLabel}
           </span>
-          <span style={{ color: 'var(--text-secondary)' }}>
+          <span style={{ color: '#334155', fontWeight: 500 }}>
             {hoveredRel.label}
           </span>
           {hoveredRel.context && (
-            <span style={{ color: 'var(--text-muted)' }}>
+            <span style={{ color: '#5b6b82' }}>
               — {hoveredRel.context}
             </span>
           )}
@@ -916,7 +1139,7 @@ export const RelationshipGraph: React.FC<RelationshipGraphProps> = ({
           </div>
         ))}
         <span style={{ opacity: 0.4 }}>|</span>
-        <span>Arrow (→) = one-way awareness · Click a face to open profile</span>
+        <span>Arrow (→) = one-way · Alt+Drag (or Move Cluster) moves a whole connected group</span>
       </div>
     </div>
   )

@@ -19,17 +19,19 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { DatabaseState, Person, Relationship } from './types'
+import { DatabaseState, FolderColorKey, Person, Relationship } from './types'
 import {
   buildConnectionsMap,
   categorizeKnowledgeTags,
   exportDatabaseJsonAsync,
+  generateId,
   getAllGroups,
   getAllKnowledgeTags,
   getAllOrganizations,
   getInitials,
   loadDatabase,
   loadDatabaseAsync,
+  restoreGraphPositionsFromBackup,
   saveDatabaseAsync,
 } from './lib/storage'
 import { VirtualizedPeopleList } from './components/VirtualizedPeopleList'
@@ -38,9 +40,14 @@ import { PersonDetailDrawer } from './components/PersonDetailDrawer'
 import { RelationshipGraph } from './components/RelationshipGraph'
 import { ImportHubModal } from './components/ImportHubModal'
 import { GroupModal } from './components/GroupModal'
+import { HomeFoldersSection } from './components/HomeFoldersSection'
 
 type ActiveView = 'home' | 'directory' | 'graph'
-type HomeFocus = 'favorites' | 'all' | `group:${string}`
+type HomeFocus =
+  | 'favorites'
+  | 'all'
+  | `group:${string}`
+  | `supergroup:${string}`
 
 export default function App() {
   const [db, setDb] = useState<DatabaseState>(() => loadDatabase())
@@ -204,11 +211,19 @@ export default function App() {
             (g) => g.toLowerCase() === targetGroup
           )
         }
+        if (homeFocus.startsWith('supergroup:')) {
+          const sgId = homeFocus.slice(11)
+          const sg = (db.superGroups ?? []).find((s) => s.id === sgId)
+          if (!sg) return true
+          const memberSet = new Set(sg.groups.map((g) => g.toLowerCase()))
+          return (person.groups ?? []).some((g) => memberSet.has(g.toLowerCase()))
+        }
         return true
       })
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [
     db.people,
+    db.superGroups,
     searchQuery,
     isSearchingOrFiltering,
     activeTag,
@@ -315,12 +330,85 @@ export default function App() {
   }
 
   const handleExport = async () => {
+    const defaultName = `catalog-ya-${new Date().toISOString().slice(0, 10)}.json`
     const json = await exportDatabaseJsonAsync(db)
+
+    // 1. Native Tauri desktop Save As dialog
+    const tauriInvoke = (
+      window as unknown as {
+        __TAURI__?: {
+          core?: {
+            invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
+          }
+        }
+      }
+    ).__TAURI__?.core?.invoke
+
+    if (tauriInvoke) {
+      try {
+        const savedPath = await tauriInvoke<string | null>('save_export_json', {
+          defaultName,
+          content: json,
+        })
+        if (savedPath) {
+          const shortName = savedPath.split(/[/\\]/).pop() || savedPath
+          flashStatus(`Saved backup to ${shortName}`)
+        }
+      } catch (err) {
+        flashStatus(
+          `Export failed: ${err instanceof Error ? err.message : 'Could not save file'}`
+        )
+      }
+      return
+    }
+
+    // 2. Browser native Save As dialog (File System Access API: Chrome / Edge / Brave)
+    const showSaveFilePicker = (
+      window as unknown as {
+        showSaveFilePicker?: (options?: {
+          suggestedName?: string
+          types?: { description?: string; accept: Record<string, string[]> }[]
+        }) => Promise<{
+          name: string
+          createWritable: () => Promise<{
+            write: (data: string) => Promise<void>
+            close: () => Promise<void>
+          }>
+        }>
+      }
+    ).showSaveFilePicker
+
+    if (showSaveFilePicker) {
+      try {
+        const handle = await showSaveFilePicker({
+          suggestedName: defaultName,
+          types: [
+            {
+              description: 'Catalog-Ya JSON Backup',
+              accept: { 'application/json': ['.json'] },
+            },
+          ],
+        })
+        const writable = await handle.createWritable()
+        await writable.write(json)
+        await writable.close()
+        flashStatus(`Saved backup to ${handle.name}`)
+        return
+      } catch (err) {
+        // User cancelled the Save As dialog — do nothing
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return
+        }
+        // Otherwise fall through to standard download
+      }
+    }
+
+    // 3. Fallback for browsers without Save As picker
     const blob = new Blob([json], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `catalog-ya-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = defaultName
     a.click()
     URL.revokeObjectURL(url)
     flashStatus('Exported JSON backup')
@@ -343,6 +431,7 @@ export default function App() {
 
   const handleRestoreBackup = (imported: DatabaseState) => {
     setDb(imported)
+    restoreGraphPositionsFromBackup(imported.graphPositions)
     setSelectedPersonId(null)
     setFocusedGraphPersonId(null)
     setImportHubOpen(false)
@@ -386,6 +475,131 @@ export default function App() {
         selectedPersonIds.length === 1 ? 'person' : 'people'
       })`
     )
+  }
+
+  const handleSetFolderColor = (folderKey: string, color: FolderColorKey) => {
+    setDb((prev) => ({
+      ...prev,
+      folderColors: {
+        ...(prev.folderColors ?? {}),
+        [folderKey]: color,
+      },
+    }))
+  }
+
+  const handleMergeGroupsToSuperGroup = (
+    sourceGroup: string,
+    targetGroup: string
+  ): string => {
+    const newId = generateId('sg')
+    const sourceLower = sourceGroup.toLowerCase()
+    const targetLower = targetGroup.toLowerCase()
+
+    setDb((prev) => {
+      // Remove sourceGroup or targetGroup from any existing superGroups first
+      const cleanedSupers = (prev.superGroups ?? [])
+        .map((sg) => ({
+          ...sg,
+          groups: sg.groups.filter(
+            (g) =>
+              g.toLowerCase() !== sourceLower && g.toLowerCase() !== targetLower
+          ),
+        }))
+        .filter((sg) => sg.groups.length > 0)
+
+      return {
+        ...prev,
+        superGroups: [
+          ...cleanedSupers,
+          {
+            id: newId,
+            name: `${targetGroup} & ${sourceGroup}`,
+            color: 'darkblue',
+            groups: [targetGroup, sourceGroup],
+          },
+        ],
+      }
+    })
+    flashStatus(`Created Super Group with “${targetGroup}” & “${sourceGroup}”`)
+    return newId
+  }
+
+  const handleMoveGroupToSuperGroup = (
+    groupName: string,
+    targetSuperId: string
+  ) => {
+    const lower = groupName.toLowerCase()
+    setDb((prev) => {
+      const updated = (prev.superGroups ?? [])
+        .map((sg) => {
+          if (sg.id === targetSuperId) {
+            const exists = sg.groups.some((g) => g.toLowerCase() === lower)
+            return exists ? sg : { ...sg, groups: [...sg.groups, groupName] }
+          }
+          return {
+            ...sg,
+            groups: sg.groups.filter((g) => g.toLowerCase() !== lower),
+          }
+        })
+        .filter((sg) => sg.groups.length > 0)
+      return { ...prev, superGroups: updated }
+    })
+    flashStatus(`Moved “${groupName}” into Super Group`)
+  }
+
+  const handleRemoveGroupFromSuperGroup = (
+    groupName: string,
+    superGroupId: string
+  ) => {
+    const lower = groupName.toLowerCase()
+    setDb((prev) => {
+      const updated = (prev.superGroups ?? [])
+        .map((sg) =>
+          sg.id === superGroupId
+            ? {
+                ...sg,
+                groups: sg.groups.filter((g) => g.toLowerCase() !== lower),
+              }
+            : sg
+        )
+        .filter((sg) => sg.groups.length > 0)
+      return { ...prev, superGroups: updated }
+    })
+    flashStatus(`Moved “${groupName}” back to Home`)
+  }
+
+  const handleRenameSuperGroup = (superGroupId: string, newName: string) => {
+    setDb((prev) => ({
+      ...prev,
+      superGroups: (prev.superGroups ?? []).map((sg) =>
+        sg.id === superGroupId ? { ...sg, name: newName } : sg
+      ),
+    }))
+  }
+
+  const handleSetSuperGroupColor = (
+    superGroupId: string,
+    color: FolderColorKey
+  ) => {
+    setDb((prev) => ({
+      ...prev,
+      superGroups: (prev.superGroups ?? []).map((sg) =>
+        sg.id === superGroupId ? { ...sg, color } : sg
+      ),
+    }))
+  }
+
+  const handleDissolveSuperGroup = (superGroupId: string) => {
+    setDb((prev) => ({
+      ...prev,
+      superGroups: (prev.superGroups ?? []).filter(
+        (sg) => sg.id !== superGroupId
+      ),
+    }))
+    if (homeFocus === `supergroup:${superGroupId}`) {
+      setHomeFocus('favorites')
+    }
+    flashStatus('Super Group ungrouped back to Home')
   }
 
   const renderFilterCard = () => (
@@ -789,65 +1003,29 @@ export default function App() {
                 </div>
               )}
 
-              {/* Google-style Shortcut Tiles: Favorites, Groups, All People, Graph */}
-              <div className="intro-shortcuts-section">
-                <div className="intro-shortcuts-grid">
-                  <button
-                    type="button"
-                    className="shortcut-tile favorite"
-                    onClick={() => openFocusInDirectory('favorites')}
-                  >
-                    <div className="shortcut-tile-icon">
-                      <Star size={19} fill="currentColor" />
-                    </div>
-                    <span className="shortcut-tile-label">Favorites</span>
-                    <span className="shortcut-tile-count">{favoritesCount} people</span>
-                  </button>
-
-                  {allGroups.slice(0, 4).map(({ group, count }) => (
-                    <button
-                      key={group}
-                      type="button"
-                      className="shortcut-tile"
-                      onClick={() => openFocusInDirectory(`group:${group}`)}
-                    >
-                      <div className="shortcut-tile-icon">
-                        <Folder size={19} />
-                      </div>
-                      <span className="shortcut-tile-label">{group}</span>
-                      <span className="shortcut-tile-count">
-                        {count} {count === 1 ? 'person' : 'people'}
-                      </span>
-                    </button>
-                  ))}
-
-                  <button
-                    type="button"
-                    className="shortcut-tile"
-                    onClick={() => openFocusInDirectory('all')}
-                  >
-                    <div className="shortcut-tile-icon">
-                      <Users size={19} />
-                    </div>
-                    <span className="shortcut-tile-label">All People</span>
-                    <span className="shortcut-tile-count">{db.people.length} total</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="shortcut-tile graph"
-                    onClick={() => setView('graph')}
-                  >
-                    <div className="shortcut-tile-icon">
-                      <Network size={19} />
-                    </div>
-                    <span className="shortcut-tile-label">Graph</span>
-                    <span className="shortcut-tile-count">
-                      {db.relationships.length} links
-                    </span>
-                  </button>
-                </div>
-              </div>
+              {/* Style #2 Folders with Color Editing & Drag-and-Drop Super Groups */}
+              <HomeFoldersSection
+                people={db.people}
+                allGroups={allGroups}
+                favoritesCount={favoritesCount}
+                relationshipsCount={db.relationships.length}
+                folderColors={db.folderColors ?? {}}
+                superGroups={db.superGroups ?? []}
+                onOpenFavorites={() => openFocusInDirectory('favorites')}
+                onOpenGroup={(group) => openFocusInDirectory(`group:${group}`)}
+                onOpenSuperGroupPeople={(sgId) =>
+                  openFocusInDirectory(`supergroup:${sgId}`)
+                }
+                onOpenAllPeople={() => openFocusInDirectory('all')}
+                onOpenGraph={() => setView('graph')}
+                onSetFolderColor={handleSetFolderColor}
+                onMergeGroupsToSuperGroup={handleMergeGroupsToSuperGroup}
+                onMoveGroupToSuperGroup={handleMoveGroupToSuperGroup}
+                onRemoveGroupFromSuperGroup={handleRemoveGroupFromSuperGroup}
+                onRenameSuperGroup={handleRenameSuperGroup}
+                onSetSuperGroupColor={handleSetSuperGroupColor}
+                onDissolveSuperGroup={handleDissolveSuperGroup}
+              />
 
               {/* Quiet Footer */}
               <div className="intro-footer-stats">
@@ -970,7 +1148,11 @@ export default function App() {
                       ? 'Favorites'
                       : homeFocus === 'all'
                         ? 'All People'
-                        : homeFocus.slice(6)}
+                        : homeFocus.startsWith('supergroup:')
+                          ? (db.superGroups ?? []).find(
+                              (s) => s.id === homeFocus.slice(11)
+                            )?.name ?? 'Super Group'
+                          : homeFocus.slice(6)}
                   </button>
                 </div>
               ) : (
@@ -990,6 +1172,30 @@ export default function App() {
                       Favorites
                       <span className="tag-count">{favoritesCount}</span>
                     </button>
+
+                    {(db.superGroups ?? []).map((sg) => {
+                      const key: HomeFocus = `supergroup:${sg.id}`
+                      const memberSet = new Set(
+                        sg.groups.map((g) => g.toLowerCase())
+                      )
+                      const count = db.people.filter((p) =>
+                        (p.groups ?? []).some((g) =>
+                          memberSet.has(g.toLowerCase())
+                        )
+                      ).length
+                      return (
+                        <button
+                          key={sg.id}
+                          type="button"
+                          className={`focus-pill ${homeFocus === key ? 'active' : ''}`}
+                          onClick={() => setHomeFocus(key)}
+                        >
+                          <Folder size={13} />
+                          {sg.name}
+                          <span className="tag-count">{count}</span>
+                        </button>
+                      )
+                    })}
 
                     {allGroups.map(({ group, count }) => {
                       const key: HomeFocus = `group:${group}`
@@ -1107,6 +1313,8 @@ export default function App() {
             focusedPersonId={focusedGraphPersonId}
             activeTag={activeTag}
             allTags={allTags}
+            legacySavedPositions={db.graphPositions}
+            onLayoutResetToast={() => flashStatus('Graph layout reset')}
             onSelectPerson={(id) => setSelectedPersonId(id)}
             onClearFocus={() => setFocusedGraphPersonId(null)}
             onSelectTag={(tag) => setActiveTag(tag)}

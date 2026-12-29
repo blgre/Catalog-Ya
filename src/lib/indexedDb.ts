@@ -1,10 +1,12 @@
-import { DatabaseState, Person } from '../types'
+import { DatabaseState, GraphNodeCoord, Person } from '../types'
 
 const DB_NAME = 'catalog_ya_db'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const STATE_STORE = 'state'
 const PHOTO_STORE = 'photos'
+const GRAPH_STORE = 'graph_positions'
 const STATE_KEY = 'main'
+const GRAPH_KEY = 'layout_v1'
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -20,6 +22,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(PHOTO_STORE)) {
         db.createObjectStore(PHOTO_STORE)
+      }
+      if (!db.objectStoreNames.contains(GRAPH_STORE)) {
+        db.createObjectStore(GRAPH_STORE)
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -148,6 +153,9 @@ interface StoredDatabaseState {
   version: 1
   people: StoredPerson[]
   relationships: DatabaseState['relationships']
+  folderColors?: DatabaseState['folderColors']
+  superGroups?: DatabaseState['superGroups']
+  graphPositions?: DatabaseState['graphPositions']
   isSampleData?: boolean
 }
 
@@ -185,6 +193,9 @@ export async function loadStateFromIndexedDb(): Promise<DatabaseState | null> {
     version: 1,
     people: hydratedPeople,
     relationships: stored.relationships,
+    folderColors: stored.folderColors,
+    superGroups: stored.superGroups,
+    graphPositions: stored.graphPositions,
     isSampleData: stored.isSampleData,
   }
 }
@@ -222,6 +233,9 @@ export async function saveStateToIndexedDb(state: DatabaseState): Promise<void> 
     version: 1,
     people: lightweightPeople,
     relationships: state.relationships,
+    folderColors: state.folderColors,
+    superGroups: state.superGroups,
+    graphPositions: state.graphPositions,
     isSampleData: state.isSampleData,
   }
 
@@ -255,6 +269,90 @@ export async function saveStateToIndexedDb(state: DatabaseState): Promise<void> 
     tx.onerror = () => {
       db.close()
       reject(tx.error ?? new Error('Failed to save to IndexedDB'))
+    }
+  })
+}
+
+interface PackedGraphLayout {
+  ids: string[]
+  coords: Float32Array
+}
+
+/**
+ * Saves graph node positions in a dedicated binary IndexedDB store using a
+ * packed Float32Array (8 bytes per node). Never touches the main people/photos
+ * stores and avoids JSON serialization overhead at 100-1000+ nodes.
+ */
+export async function saveGraphPositionsBinary(
+  positions: Map<string, GraphNodeCoord> | Record<string, GraphNodeCoord>
+): Promise<void> {
+  const entries: [string, GraphNodeCoord][] =
+    positions instanceof Map
+      ? Array.from(positions.entries())
+      : Object.entries(positions)
+
+  const ids = new Array<string>(entries.length)
+  const coords = new Float32Array(entries.length * 2)
+  for (let i = 0; i < entries.length; i++) {
+    ids[i] = entries[i][0]
+    coords[i * 2] = entries[i][1].x
+    coords[i * 2 + 1] = entries[i][1].y
+  }
+
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(GRAPH_STORE, 'readwrite')
+    tx.objectStore(GRAPH_STORE).put({ ids, coords } as PackedGraphLayout, GRAPH_KEY)
+    tx.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    tx.onerror = () => {
+      db.close()
+      reject(tx.error ?? new Error('Failed to save graph layout'))
+    }
+  })
+}
+
+/**
+ * Loads packed Float32Array graph coordinates in O(N) with zero JSON parsing.
+ */
+export async function loadGraphPositionsBinary(): Promise<Map<string, GraphNodeCoord>> {
+  const map = new Map<string, GraphNodeCoord>()
+  const db = await openDb()
+  const packed = await new Promise<PackedGraphLayout | undefined>((resolve, reject) => {
+    const tx = db.transaction(GRAPH_STORE, 'readonly')
+    const req = tx.objectStore(GRAPH_STORE).get(GRAPH_KEY)
+    req.onsuccess = () => resolve(req.result as PackedGraphLayout | undefined)
+    req.onerror = () => reject(req.error)
+  })
+  db.close()
+
+  if (packed && Array.isArray(packed.ids) && packed.coords instanceof Float32Array) {
+    const len = Math.min(packed.ids.length, Math.floor(packed.coords.length / 2))
+    for (let i = 0; i < len; i++) {
+      const x = packed.coords[i * 2]
+      const y = packed.coords[i * 2 + 1]
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        map.set(packed.ids[i], { x, y })
+      }
+    }
+  }
+  return map
+}
+
+export async function clearGraphPositionsBinary(): Promise<void> {
+  const db = await openDb()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(GRAPH_STORE, 'readwrite')
+    tx.objectStore(GRAPH_STORE).delete(GRAPH_KEY)
+    tx.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    tx.onerror = () => {
+      db.close()
+      reject(tx.error ?? new Error('Failed to clear graph layout'))
     }
   })
 }

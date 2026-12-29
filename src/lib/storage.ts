@@ -3,8 +3,10 @@ import { SAMPLE_DATABASE } from './sampleData'
 import {
   blobToDataUrl,
   getAllPhotoBlobs,
+  loadGraphPositionsBinary,
   loadStateFromIndexedDb,
   registerPhotoObjectUrl,
+  saveGraphPositionsBinary,
   savePhotoBlob,
   saveStateToIndexedDb,
 } from './indexedDb'
@@ -132,16 +134,46 @@ export async function exportDatabaseJsonAsync(state: DatabaseState): Promise<str
     })
   )
 
+  let graphPositionsObj = state.graphPositions
+  try {
+    const binaryPositions = await loadGraphPositionsBinary()
+    if (binaryPositions.size > 0) {
+      graphPositionsObj = {}
+      binaryPositions.forEach((coord, id) => {
+        graphPositionsObj![id] = {
+          x: Math.round(coord.x * 10) / 10,
+          y: Math.round(coord.y * 10) / 10,
+        }
+      })
+    }
+  } catch {
+    // ignore
+  }
+
   return JSON.stringify(
     {
       version: 1,
       exportedAt: new Date().toISOString(),
       people: portablePeople,
       relationships: state.relationships,
+      folderColors: state.folderColors,
+      superGroups: state.superGroups,
+      graphPositions: graphPositionsObj,
     },
     null,
     2
   )
+}
+
+export async function restoreGraphPositionsFromBackup(
+  positions?: DatabaseState['graphPositions']
+): Promise<void> {
+  if (!positions) return
+  try {
+    await saveGraphPositionsBinary(positions)
+  } catch {
+    // ignore
+  }
 }
 
 export function exportDatabaseJson(state: DatabaseState): string {
@@ -166,6 +198,9 @@ export function parseImportedDatabase(jsonText: string): DatabaseState {
     version: 1,
     people: parsed.people,
     relationships: parsed.relationships,
+    folderColors: parsed.folderColors,
+    superGroups: Array.isArray(parsed.superGroups) ? parsed.superGroups : undefined,
+    graphPositions: parsed.graphPositions,
     isSampleData: false,
   }
 }

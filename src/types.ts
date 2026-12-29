@@ -43,10 +43,62 @@ export interface Relationship {
   createdAt: string
 }
 
+export type FolderColorKey =
+  | 'aqua'
+  | 'blue'
+  | 'darkblue'
+  | 'generic'
+  | 'gray'
+  | 'green'
+  | 'orange'
+  | 'pink'
+  | 'red'
+  | 'syft'
+  | 'violet'
+  | 'white'
+  | 'yellow'
+
+export interface FolderColorMeta {
+  key: FolderColorKey
+  label: string
+  swatch: string
+}
+
+export const FOLDER_COLORS: FolderColorMeta[] = [
+  { key: 'aqua', label: 'Aqua', swatch: '#2dd49f' },
+  { key: 'blue', label: 'Blue', swatch: '#2e71f0' },
+  { key: 'darkblue', label: 'Dark blue', swatch: '#5b63cc' },
+  { key: 'generic', label: 'Sky', swatch: '#61c9fa' },
+  { key: 'gray', label: 'Gray', swatch: '#aeb6bf' },
+  { key: 'green', label: 'Green', swatch: '#74eb42' },
+  { key: 'orange', label: 'Orange', swatch: '#ffa929' },
+  { key: 'pink', label: 'Pink', swatch: '#ff56b6' },
+  { key: 'red', label: 'Red', swatch: '#fc4949' },
+  { key: 'syft', label: 'Syft', swatch: '#b63ec9' },
+  { key: 'violet', label: 'Violet', swatch: '#bc5eff' },
+  { key: 'white', label: 'White', swatch: '#edf1f5' },
+  { key: 'yellow', label: 'Yellow', swatch: '#ffd633' },
+]
+
+export interface SuperGroup {
+  id: string
+  name: string
+  color?: FolderColorKey
+  groups: string[]
+}
+
+export interface GraphNodeCoord {
+  x: number
+  y: number
+}
+
 export interface DatabaseState {
   version: 1
   people: Person[]
   relationships: Relationship[]
+  folderColors?: Record<string, FolderColorKey>
+  superGroups?: SuperGroup[]
+  graphPositions?: Record<string, GraphNodeCoord>
   isSampleData?: boolean
 }
 

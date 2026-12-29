@@ -67,7 +67,7 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
   const [connectionFilter, setConnectionFilter] = useState('')
   const [closeness, setCloseness] = useState<ClosenessLevel>('familiar')
   const [direction, setDirection] = useState<RelationshipDirection>('mutual')
-  const [label, setLabel] = useState('Coworker')
+  const [label, setLabel] = useState('')
   const [context, setContext] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -155,6 +155,7 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
     setPersonSearch('')
     setPickerOpen(false)
     setContext('')
+    setLabel('')
     setCloseness('familiar')
     setDirection('mutual')
   }
@@ -583,14 +584,14 @@ export const PersonDetailDrawer: React.FC<PersonDetailDrawerProps> = ({
                   </div>
 
                   <div className="field">
-                    <label htmlFor="link-label">Relationship Label</label>
+                    <label htmlFor="link-label">Relationship Label (optional)</label>
                     <input
                       id="link-label"
                       className="input"
                       list="rel-labels"
                       value={label}
                       onChange={(e) => setLabel(e.target.value)}
-                      placeholder="e.g. Coworker, Friend"
+                      placeholder="e.g. Friend, Batchmate, Family"
                     />
                     <datalist id="rel-labels">
                       {COMMON_RELATIONSHIP_LABELS.map((l) => (

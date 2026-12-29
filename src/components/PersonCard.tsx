@@ -34,93 +34,90 @@ export const PersonCard: React.FC<PersonCardProps> = ({
         }
       }}
     >
-      <div className="person-card-hero">
-        <div
-          className="person-portrait"
-          style={{
-            background: person.photoUrl
-              ? '#1e293b'
-              : `linear-gradient(145deg, ${person.avatarColor}, ${person.avatarColor}bb)`,
-          }}
-        >
-          {person.photoUrl ? (
-            <img src={person.photoUrl} alt={person.name} />
+      <div className="person-card-chrome">
+        <div className="person-card-chrome-left">
+          {(person.groups?.length ?? 0) > 0 ? (
+            person.groups!.slice(0, 3).map((g) => (
+              <span key={g} className="group-mini-badge">
+                {g}
+              </span>
+            ))
           ) : (
-            <span>{getInitials(person.name)}</span>
+            <span className="person-card-chrome-label">Contact Profile</span>
           )}
         </div>
-
-        <div className="person-card-hero-right">
-          <div className="person-card-top-actions">
-            {(person.groups?.length ?? 0) > 0 && (
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                {person.groups!.slice(0, 2).map((g) => (
-                  <span key={g} className="group-mini-badge">
-                    {g}
-                  </span>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              className={`star-btn ${person.favorite ? 'active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                onToggleFavorite(person.id)
-              }}
-              title={person.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-              aria-label={person.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
-              style={{ marginLeft: 'auto' }}
-            >
-              <Star size={17} fill={person.favorite ? 'currentColor' : 'none'} />
-            </button>
-          </div>
-
-          <div className="person-card-identity">
-            <div className="person-card-name">
-              <span>{person.name}</span>
-              {person.nickname && (
-                <span className="person-card-nickname">“{person.nickname}”</span>
-              )}
-            </div>
-            {subtitle ? (
-              <div className="person-card-role">{subtitle}</div>
-            ) : (
-              <div className="person-card-role" style={{ opacity: 0.5 }}>
-                No role added
-              </div>
-            )}
-          </div>
-        </div>
+        <button
+          type="button"
+          className={`star-btn ${person.favorite ? 'active' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleFavorite(person.id)
+          }}
+          title={person.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+          aria-label={person.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+        >
+          <Star size={16} fill={person.favorite ? 'currentColor' : 'none'} />
+        </button>
       </div>
 
-      {person.knowledge.length > 0 && (
-        <div className="person-card-tags">
-          {person.knowledge.slice(0, 5).map((tag) => (
-            <span key={tag} className="knowledge-pill">
-              {tag}
-            </span>
-          ))}
-          {person.knowledge.length > 5 && (
-            <span className="knowledge-pill" style={{ opacity: 0.65 }}>
-              +{person.knowledge.length - 5}
-            </span>
-          )}
-        </div>
-      )}
+      <div className="person-card-body">
+        <div className="person-card-hero">
+          <div className="person-portrait-frame">
+            <div
+              className="person-portrait"
+              style={{
+                background: person.photoUrl
+                  ? '#1e293b'
+                  : `linear-gradient(145deg, ${person.avatarColor}, ${person.avatarColor}bb)`,
+              }}
+            >
+              {person.photoUrl ? (
+                <img src={person.photoUrl} alt={person.name} />
+              ) : (
+                <span>{getInitials(person.name)}</span>
+              )}
+            </div>
+          </div>
 
-      {person.notes && <div className="person-card-notes">{person.notes}</div>}
+          <div className="person-card-hero-right">
+            <div className="person-card-identity">
+              <div className="person-card-name">
+                <span>{person.name}</span>
+                {person.nickname && (
+                  <span className="person-card-nickname">“{person.nickname}”</span>
+                )}
+              </div>
+              {subtitle ? (
+                <div className="person-card-role">{subtitle}</div>
+              ) : (
+                <div className="person-card-role" style={{ opacity: 0.55 }}>
+                  No role added
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {person.knowledge.length > 0 && (
+          <div className="person-card-tags">
+            {person.knowledge.slice(0, 5).map((tag) => (
+              <span key={tag} className="knowledge-pill">
+                {tag}
+              </span>
+            ))}
+            {person.knowledge.length > 5 && (
+              <span className="knowledge-pill" style={{ opacity: 0.7 }}>
+                +{person.knowledge.length - 5}
+              </span>
+            )}
+          </div>
+        )}
+
+        {person.notes && <div className="person-card-notes">{person.notes}</div>}
+      </div>
 
       <div className="person-card-footer">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: 12.5,
-            color: 'var(--text-secondary)',
-          }}
-        >
+        <div className="person-card-links-meta">
           <Users size={14} />
           <span>
             {connections.length === 0
